@@ -551,7 +551,7 @@ class AlongTrack:
         return self._postgresql("PostgreSQL database access")
 
     @staticmethod
-    def _validate_batch(
+    def _guard_batch(
         latitudes: list[float],
         longitudes: list[float],
         dates: list[datetime],
@@ -603,7 +603,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Return one radius-window result per center, in input order."""
-        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_batch(
             fields,
             latitudes,
@@ -656,7 +656,7 @@ class AlongTrack:
         """Return up to three neighbors per center, in input order."""
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
-        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_nearest_neighbors_batch(
             fields,
             latitudes,
@@ -683,7 +683,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream radius-window results through the selected backend."""
-        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_stream(
             fields,
             latitudes,
@@ -712,7 +712,7 @@ class AlongTrack:
         """Stream nearest-neighbor results through the selected backend."""
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
-        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_nearest_neighbors_stream(
             fields,
             latitudes,

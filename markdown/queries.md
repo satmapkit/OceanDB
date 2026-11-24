@@ -176,6 +176,11 @@ in input order; `None` represents a window with no matching rows. Empty batches
 and streams (empty latitude, longitude, and date lists) yield zero results.
 Input lengths and worker/chunk limits are still validated.
 
+Use `AlongTrack` for query validation, including with the indexed backend.
+Its batch and stream methods reject unequal input lengths before dispatch.
+Backend query methods are implementation entry points and may assume those
+lengths have already been checked.
+
 Along-track radius membership and returned `distance` values use WGS84 ellipsoidal
 geodesic distance in meters. Nearest-neighbor queries rank all observations eligible
 under the time, mission, and basin filters by that same distance, then return up to

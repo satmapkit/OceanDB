@@ -809,13 +809,13 @@ def test_direct_batch_worker_and_chunk_errors_are_eager(
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
 @pytest.mark.parametrize("problem", ["shape", "fields", "negative", "nan", "infinite"])
-def test_direct_batch_shape_fields_and_radius_errors_are_deferred(
+def test_facade_batch_rejects_invalid_inputs_before_work(
     source_layout: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     nearest: bool,
     problem: str,
 ) -> None:
-    """Keep direct shape, projection, and radius validation at first iteration.
+    """Reject malformed queries at the public boundary before preparation.
 
     :param source_layout: Temporary product root, cache, and source.
     :param monkeypatch: Scoped schema and work-boundary patcher.
@@ -833,17 +833,16 @@ def test_direct_batch_shape_fields_and_radius_errors_are_deferred(
     if problem == "fields":
         monkeypatch.delitem(schema.along_track_schema, "track")
         message = "Unknown AlongTrack fields"
-    results = _query_batch(
-        backend,
-        nearest,
-        ["track"],
-        [LATITUDE[0]],
-        longitudes,
-        [DATES[0]],
-        radius=radius,
-    )
-    assert events == _WorkEvents()
     with pytest.raises(ValueError, match=message):
+        results = _query_batch(
+            AlongTrack(backend=backend),
+            nearest,
+            ["track"],
+            [LATITUDE[0]],
+            longitudes,
+            [DATES[0]],
+            radius=radius,
+        )
         next(results)
     assert events == _WorkEvents()
     assert backend.stats.source_reads == backend.stats.window_builds == 0

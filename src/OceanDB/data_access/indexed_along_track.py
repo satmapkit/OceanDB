@@ -314,8 +314,6 @@ class IndexedAlongTrackBackend:
         :returns: One result per center in input order.
         """
         self._index.require_idle()
-        if len(latitudes) != len(longitudes) or len(latitudes) != len(dates):
-            raise ValueError("latitudes, longitudes, and dates must have equal lengths")
         unknown = set(fields).difference(along_track_schema)
         if unknown:
             raise ValueError(f"Unknown AlongTrack fields: {sorted(unknown)}")
@@ -362,8 +360,6 @@ class IndexedAlongTrackBackend:
         """
         if n_jobs < 1 or chunk_size < 1:
             raise ValueError("n_jobs and chunk_size must be at least 1")
-        if len(latitudes) != len(longitudes) or len(latitudes) != len(dates):
-            raise ValueError("latitudes, longitudes, and dates must have equal lengths")
         unknown = set(fields).difference(along_track_schema)
         if unknown:
             raise ValueError(f"Unknown AlongTrack fields: {sorted(unknown)}")

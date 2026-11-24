@@ -463,6 +463,8 @@ def test_empty_stream_validates_without_starting_work(
     :param nearest: Query mode.
     """
 
+    query = AlongTrack(backend=backend)
+
     def fail(*args: object, **kwargs: object) -> None:
         pytest.fail("Empty streams must not start work")
 
@@ -470,14 +472,14 @@ def test_empty_stream_validates_without_starting_work(
         "OceanDB.data_access.indexed_along_track.ThreadPoolExecutor", fail
     )
     monkeypatch.setattr(backend._index, "_prepare_window", fail)
-    assert list(_stream(backend, nearest, latitudes=[], longitudes=[], dates=[])) == []
+    assert list(_stream(query, nearest, latitudes=[], longitudes=[], dates=[])) == []
     with pytest.raises(ValueError, match="equal lengths"):
-        next(_stream(backend, nearest, latitudes=[], longitudes=[], dates=[DATES[0]]))
+        next(_stream(query, nearest, latitudes=[], longitudes=[], dates=[DATES[0]]))
     for n_jobs, chunk_size in [(0, 1), (-1, 1), (1, 0), (1, -1)]:
         with pytest.raises(ValueError, match="at least 1"):
             next(
                 _stream(
-                    backend,
+                    query,
                     nearest,
                     latitudes=[],
                     longitudes=[],
@@ -490,7 +492,7 @@ def test_empty_stream_validates_without_starting_work(
         with pytest.raises(ValueError, match="radius must be finite"):
             next(
                 _stream(
-                    backend,
+                    query,
                     nearest,
                     latitudes=[],
                     longitudes=[],
@@ -501,7 +503,7 @@ def test_empty_stream_validates_without_starting_work(
     with pytest.raises(ValueError, match="time_window must be nonnegative"):
         next(
             _stream(
-                backend,
+                query,
                 nearest,
                 latitudes=[],
                 longitudes=[],
@@ -513,7 +515,7 @@ def test_empty_stream_validates_without_starting_work(
     with pytest.raises(ValueError, match="Unknown AlongTrack fields"):
         next(
             _stream(
-                backend,
+                query,
                 nearest,
                 fields=["track"],
                 latitudes=[],
