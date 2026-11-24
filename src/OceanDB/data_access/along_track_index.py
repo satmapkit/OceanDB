@@ -146,12 +146,10 @@ class PreparedWindow:
         :raises ValueError: If the radius or center is invalid.
         """
         active, offsets, vectors = self.rows, self._offsets, self._vectors
-        if not np.isfinite(radius) or radius < 0:
-            raise ValueError("radius must be finite and nonnegative")
         geometry = self._grid_geometry.get((longitude, latitude, radius))
         if geometry is None:
-            basin = int(self._basins.lookup(latitude, longitude))
             cells = cap_cells(longitude, latitude, radius, self._cell_size)
+            basin = int(self._basins.lookup(latitude, longitude))
             center = None
         else:
             with self._stats_lock:

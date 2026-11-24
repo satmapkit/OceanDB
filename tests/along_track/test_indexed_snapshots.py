@@ -105,6 +105,56 @@ def test_window_remains_usable_without_retaining_its_owner(
     np.testing.assert_array_equal(window.column("file_name", rows), [source.name])
 
 
+@pytest.mark.parametrize("warmed", [False, True], ids=["unwarmed", "warmed"])
+@pytest.mark.parametrize(
+    "latitude, longitude, radius",
+    [
+        (LATITUDE[1], LONGITUDE[1], -1.0),
+        (LATITUDE[1], LONGITUDE[1], float("nan")),
+        (LATITUDE[1], LONGITUDE[1], float("inf")),
+        (LATITUDE[1], LONGITUDE[1], -float("inf")),
+        (-91.0, LONGITUDE[1], 0.0),
+        (91.0, LONGITUDE[1], 0.0),
+        (float("nan"), LONGITUDE[1], 0.0),
+        (float("inf"), LONGITUDE[1], 0.0),
+        (-float("inf"), LONGITUDE[1], 0.0),
+        (LATITUDE[1], float("nan"), 0.0),
+        (LATITUDE[1], float("inf"), 0.0),
+        (LATITUDE[1], -float("inf"), 0.0),
+    ],
+)
+def test_candidates_reject_invalid_geometry_before_basin_lookup(
+    source_layout: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    warmed: bool,
+    latitude: float,
+    longitude: float,
+    radius: float,
+) -> None:
+    """Validate uncached inputs even when valid grid geometry is already warm.
+
+    :param source_layout: Synthetic product root, cache, and source file.
+    :param monkeypatch: Prohibit basin lookup for invalid geometry.
+    :param warmed: Populate valid geometry through ``prepare_grid`` first.
+    :param latitude: Valid or deliberately invalid center latitude.
+    :param longitude: Valid or deliberately invalid center longitude.
+    :param radius: Valid or deliberately invalid spatial radius.
+    """
+    product, cache, _ = source_layout
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
+    if warmed:
+        backend.prepare_grid([LATITUDE[1]], [LONGITUDE[1]], radius=0.0)
+    window = backend._index.prepare_window(DATES[1], timedelta(0))
+    assert backend.stats.geometry_builds == int(warmed)
+
+    def fail_lookup(latitude: float, longitude: float) -> int:
+        pytest.fail("Invalid geometry must fail before basin lookup")
+
+    monkeypatch.setattr(window._basins, "lookup", fail_lookup)
+    with pytest.raises(ValueError):
+        window.candidates(latitude, longitude, radius)
+
+
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
 def test_query_uses_window_interface_without_private_layout_or_provenance(
     source_layout: tuple[Path, Path, Path],
