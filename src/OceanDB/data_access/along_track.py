@@ -15,7 +15,7 @@ from OceanDB.schemas.along_track_schema import (along_track_fields,
 
 
 class AlongTrackBackend(Protocol):
-    """The four serial, windowed AlongTrack query operations.
+    """Scalar, ordered-batch, and streaming AlongTrack query operations.
 
     Backends return ordinary OceanDB :class:`Dataset` objects (or ``None``),
     with the selection, projection, and ordering semantics in the AlongTrack
@@ -48,6 +48,28 @@ class AlongTrackBackend(Protocol):
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]: ...
 
+    def geographic_point_in_r_dt_stream(
+        self,
+        fields: list[along_track_fields],
+        latitudes: list[float],
+        longitudes: list[float],
+        dates: list[datetime],
+        radius: float = 500_000.0,
+        time_window: timedelta = timedelta(days=10),
+        missions: list[Mission] | None = None,
+        *,
+        n_jobs: int = 4,
+        chunk_size: int = 16,
+    ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
+        """
+        Stream r dt results with their original input indices.
+
+        Streams yield ``(input_index, Dataset | None)`` once per center, in completion
+        order. ``None`` means no matching observations; empty input yields nothing.
+        Close partially consumed generators to release backend resources.
+        """
+        ...
+
     def geographic_nearest_neighbors(
         self,
         fields: list[along_track_fields],
@@ -73,6 +95,28 @@ class AlongTrackBackend(Protocol):
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]: ...
+
+    def geographic_nearest_neighbors_stream(
+        self,
+        fields: list[along_track_fields],
+        latitudes: list[float],
+        longitudes: list[float],
+        dates: list[datetime],
+        time_window: timedelta = timedelta(days=10),
+        missions: list[Mission] | None = None,
+        *,
+        max_radius: float | None = None,
+        n_jobs: int = 4,
+        chunk_size: int = 16,
+    ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
+        """
+        Stream nearest-neighbor results with their original input indices.
+
+        Streams yield ``(input_index, Dataset | None)`` once per center, in completion
+        order. ``None`` means no matching observations; empty input yields nothing.
+        Close partially consumed generators to release backend resources.
+        """
+        ...
 
 
 class AlongTrackCapabilityError(NotImplementedError):
@@ -467,7 +511,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
 
 
 class AlongTrack:
-    """Select a backend for the four supported AlongTrack windowed queries.
+    """Select a backend for scalar, batch, and streaming AlongTrack queries.
 
     :param config: PostgreSQL configuration when no backend is supplied.
     :param backend: An implementation of :class:`AlongTrackBackend`. If omitted,
@@ -640,8 +684,9 @@ class AlongTrack:
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream PostgreSQL results; indexed streaming is outside this MVP."""
-        return self._postgresql("radius streaming").geographic_point_in_r_dt_stream(
+        """Stream radius-window results through the selected backend."""
+        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        return self.backend.geographic_point_in_r_dt_stream(
             fields,
             latitudes,
             longitudes,
@@ -666,10 +711,9 @@ class AlongTrack:
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream PostgreSQL nearest results; indexed streaming is unsupported."""
-        return self._postgresql(
-            "nearest streaming"
-        ).geographic_nearest_neighbors_stream(
+        """Stream nearest-neighbor results through the selected backend."""
+        self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
+        return self.backend.geographic_nearest_neighbors_stream(
             fields,
             latitudes,
             longitudes,

@@ -475,7 +475,6 @@ class IndexedAlongTrackBackend:
         a byte limit or part of ``max_cache_bytes``. Close a partially consumed
         generator: pending work is cancelled and running queries/preparation are
         awaited.
-        Use this endpoint directly on the backend, not the PostgreSQL-only facade.
         """
         return self._stream(
             fields,

@@ -26,7 +26,7 @@ LONGITUDES = [20.0, 21.0, 22.0]
 
 
 class _FakeBackend:
-    """Minimal serial backend; calls and result objects are observable."""
+    """Minimal injected backend; calls and result objects are observable."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
@@ -96,8 +96,6 @@ class _FakeBackend:
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        if len(latitudes) != len(longitudes) or len(latitudes) != len(dates):
-            raise ValueError("center coordinates and dates must have equal lengths")
         self.calls.append(
             (
                 "radius_batch",
@@ -117,6 +115,39 @@ class _FakeBackend:
         results = (self.radius_result, None, self.radius_result)
         for index in range(len(latitudes)):
             yield results[index % len(results)]
+
+    def geographic_point_in_r_dt_stream(
+        self,
+        fields: list[along_track_fields],
+        latitudes: list[float],
+        longitudes: list[float],
+        dates: list[datetime],
+        radius: float = 500_000.0,
+        time_window: timedelta = timedelta(days=10),
+        missions: list[Mission] | None = None,
+        *,
+        n_jobs: int = 4,
+        chunk_size: int = 16,
+    ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
+        self.calls.append(
+            (
+                "radius_stream",
+                dict(
+                    fields=fields,
+                    latitudes=latitudes,
+                    longitudes=longitudes,
+                    dates=dates,
+                    radius=radius,
+                    time_window=time_window,
+                    missions=missions,
+                    n_jobs=n_jobs,
+                    chunk_size=chunk_size,
+                ),
+            )
+        )
+        results = (self.radius_result, None, self.radius_result)
+        for index in reversed(range(len(latitudes))):
+            yield index, results[index % len(results)]
 
     def geographic_nearest_neighbors(
         self,
@@ -158,8 +189,6 @@ class _FakeBackend:
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        if len(latitudes) != len(longitudes) or len(latitudes) != len(dates):
-            raise ValueError("center coordinates and dates must have equal lengths")
         self.calls.append(
             (
                 "nearest_batch",
@@ -179,6 +208,39 @@ class _FakeBackend:
         results = (self.nearest_result, None, self.nearest_result)
         for index in range(len(latitudes)):
             yield results[index % len(results)]
+
+    def geographic_nearest_neighbors_stream(
+        self,
+        fields: list[along_track_fields],
+        latitudes: list[float],
+        longitudes: list[float],
+        dates: list[datetime],
+        time_window: timedelta = timedelta(days=10),
+        missions: list[Mission] | None = None,
+        *,
+        max_radius: float | None = None,
+        n_jobs: int = 4,
+        chunk_size: int = 16,
+    ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
+        self.calls.append(
+            (
+                "nearest_stream",
+                dict(
+                    fields=fields,
+                    latitudes=latitudes,
+                    longitudes=longitudes,
+                    dates=dates,
+                    time_window=time_window,
+                    missions=missions,
+                    max_radius=max_radius,
+                    n_jobs=n_jobs,
+                    chunk_size=chunk_size,
+                ),
+            )
+        )
+        results = (self.nearest_result, None, self.nearest_result)
+        for index in reversed(range(len(latitudes))):
+            yield index, results[index % len(results)]
 
 
 @pytest.fixture
@@ -269,25 +331,37 @@ def test_injected_backend_forwards_scalar_queries_and_returns_the_same_datasets(
 
 @pytest.mark.parametrize(
     "method_name",
-    ["geographic_point_in_r_dt_batch", "geographic_nearest_neighbors_batch"],
+    [
+        "geographic_point_in_r_dt_batch",
+        "geographic_nearest_neighbors_batch",
+        "geographic_point_in_r_dt_stream",
+        "geographic_nearest_neighbors_stream",
+    ],
 )
-def test_injected_backend_requires_one_ordered_result_per_center(
-    injected_backend: tuple[AlongTrack, _FakeBackend], method_name: str
+@pytest.mark.parametrize("longitudes, dates", [([], [DATE]), ([20.0], [])])
+def test_injected_backend_validates_center_lengths_and_preserves_empty_inputs(
+    injected_backend: tuple[AlongTrack, _FakeBackend],
+    method_name: str,
+    longitudes: list[float],
+    dates: list[datetime],
 ) -> None:
     query, backend = injected_backend
     method = getattr(query, method_name)
     assert list(method(FIELDS, [], [], [])) == []
+    backend.calls.clear()
     with pytest.raises(ValueError, match="equal lengths"):
-        list(method(FIELDS, [10.0], [], [DATE]))
-    results = list(method(FIELDS, LATITUDES, LONGITUDES, DATES))
-    assert len(results) == len(DATES)
-    assert results[1] is None
-    assert results[0] is not None and results[0]["date_time"][0] == DATE
+        list(method(FIELDS, [10.0], longitudes, dates))
+    assert backend.calls == []
 
 
 @pytest.mark.parametrize(
     "method_name",
-    ["geographic_point_in_r_dt_batch", "geographic_nearest_neighbors_batch"],
+    [
+        "geographic_point_in_r_dt_batch",
+        "geographic_nearest_neighbors_batch",
+        "geographic_point_in_r_dt_stream",
+        "geographic_nearest_neighbors_stream",
+    ],
 )
 @pytest.mark.parametrize(
     "options, message",
@@ -318,6 +392,12 @@ def test_injected_backend_rejects_invalid_nearest_radius(
     with pytest.raises(ValueError, match="max_radius must be finite"):
         list(
             query.geographic_nearest_neighbors_batch(
+                FIELDS, LATITUDES, LONGITUDES, DATES, max_radius=radius
+            )
+        )
+    with pytest.raises(ValueError, match="max_radius must be finite"):
+        list(
+            query.geographic_nearest_neighbors_stream(
                 FIELDS, LATITUDES, LONGITUDES, DATES, max_radius=radius
             )
         )
@@ -488,19 +568,89 @@ def test_injected_backend_preserves_batch_defaults(
     ]
 
 
+@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize("defaults", [False, True], ids=["explicit", "defaults"])
+def test_injected_backend_forwards_streams_without_reordering(
+    injected_backend: tuple[AlongTrack, _FakeBackend],
+    nearest: bool,
+    defaults: bool,
+) -> None:
+    """Forward stream arguments and preserve indices, missing data, and identity."""
+    query, backend = injected_backend
+    expected: dict[str, object] = dict(
+        fields=FIELDS, latitudes=LATITUDES, longitudes=LONGITUDES, dates=DATES
+    )
+    if defaults:
+        expected.update(
+            time_window=timedelta(days=10), missions=None, n_jobs=4, chunk_size=16
+        )
+        if nearest:
+            stream = query.geographic_nearest_neighbors_stream(
+                FIELDS, LATITUDES, LONGITUDES, DATES
+            )
+            expected["max_radius"] = None
+        else:
+            stream = query.geographic_point_in_r_dt_stream(
+                FIELDS, LATITUDES, LONGITUDES, DATES
+            )
+            expected["radius"] = 500_000.0
+    else:
+        missions: list[Mission] = ["j2"]
+        expected.update(time_window=WINDOW, missions=missions, n_jobs=2, chunk_size=3)
+        if nearest:
+            stream = query.geographic_nearest_neighbors_stream(
+                FIELDS,
+                LATITUDES,
+                LONGITUDES,
+                DATES,
+                WINDOW,
+                missions,
+                max_radius=50_000.0,
+                n_jobs=2,
+                chunk_size=3,
+            )
+            expected["max_radius"] = 50_000.0
+        else:
+            stream = query.geographic_point_in_r_dt_stream(
+                FIELDS,
+                LATITUDES,
+                LONGITUDES,
+                DATES,
+                12_000.0,
+                WINDOW,
+                missions,
+                n_jobs=2,
+                chunk_size=3,
+            )
+            expected["radius"] = 12_000.0
+    results = list(stream)
+    assert [index for index, _ in results] == [2, 1, 0]
+    dataset = backend.nearest_result if nearest else backend.radius_result
+    for index, result in results:
+        assert result is (None if index == 1 else dataset)
+    assert backend.calls == [
+        ("nearest_stream" if nearest else "radius_stream", expected)
+    ]
+
+
 @pytest.mark.parametrize(
     "method_name",
     ["geographic_point_in_r_dt_stream", "geographic_nearest_neighbors_stream"],
 )
-def test_injected_backend_does_not_fall_through_to_postgres_streams(
-    injected_backend: tuple[AlongTrack, _FakeBackend],
-    method_name: str,
+@pytest.mark.parametrize("missing", [False, True], ids=["noncallable", "missing"])
+def test_injected_backend_requires_callable_streams(
+    monkeypatch: pytest.MonkeyPatch, method_name: str, missing: bool
 ) -> None:
-    query, backend = injected_backend
-    method = getattr(query, method_name)
-    with pytest.raises(NotImplementedError):
-        list(method(FIELDS, LATITUDES, LONGITUDES, DATES))
-    assert backend.calls == []
+    """Reject incomplete backends while preserving configuration-error precedence."""
+    if missing:
+        monkeypatch.delattr(_FakeBackend, method_name)
+    else:
+        monkeypatch.setattr(_FakeBackend, method_name, None)
+    backend = _FakeBackend()
+    with pytest.raises(TypeError, match=method_name):
+        AlongTrack(backend=backend)
+    with pytest.raises(ValueError, match="config is only used"):
+        AlongTrack(config=Config(), backend=backend)
 
 
 @pytest.mark.parametrize(

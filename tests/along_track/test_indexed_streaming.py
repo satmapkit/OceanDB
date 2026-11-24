@@ -13,7 +13,9 @@ from threading import enumerate as enumerate_threads
 import numpy as np
 import pytest
 
-from OceanDB.data_access.along_track import Mission
+from OceanDB.config import Config
+from OceanDB.data_access.along_track import (AlongTrack, AlongTrackBackend,
+                                             Mission)
 from OceanDB.data_access.along_track_index import PreparedWindow
 from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
 from OceanDB.ocean_data.dataset import Dataset
@@ -32,18 +34,27 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def backend(source_layout: tuple[Path, Path, Path]) -> IndexedAlongTrackBackend:
+def backend(
+    source_layout: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> IndexedAlongTrackBackend:
     """Construct a direct backend over the synthetic archive.
 
     :param source_layout: Product root, cache, and literal source file.
+    :param monkeypatch: Disable loading the local environment file.
     :returns: Backend without a PostgreSQL facade.
     """
     product, cache, _ = source_layout
-    return IndexedAlongTrackBackend(product, cache)
+    monkeypatch.setitem(Config.model_config, "env_file", None)
+    return IndexedAlongTrackBackend(
+        Config(
+            along_track_data_directory=str(product),
+            along_track_cache_directory=str(cache),
+        )
+    )
 
 
 def _stream(
-    backend: IndexedAlongTrackBackend,
+    backend: AlongTrackBackend,
     nearest: bool,
     *,
     fields: list[along_track_fields] | None = None,
@@ -58,7 +69,7 @@ def _stream(
 ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
     """Apply lifecycle checks to both public streams.
 
-    :param backend: Direct indexed backend.
+    :param backend: Direct indexed backend or public facade.
     :param nearest: Use nearest ranking instead of radius membership.
     :param fields: Projection, defaulting to all fields.
     :param latitudes: Paired latitudes, defaulting to the source literals.
@@ -156,7 +167,7 @@ def test_stream_matches_serial_science_and_preserves_missing_indices(
         )
     results = list(
         _stream(
-            backend,
+            AlongTrack(backend=backend),
             nearest,
             fields=fields,
             latitudes=latitudes,
@@ -566,6 +577,7 @@ def test_owner_preparation_releases_ownership_after_exception(
     :param backend: Synthetic direct backend.
     """
     index = backend._index
+    window: PreparedWindow | None = None
     with pytest.raises(ValueError, match="injected owner failure"):
         with index.preparation() as prepare_window:
             assert index._stream_lock.locked()
@@ -578,6 +590,7 @@ def test_owner_preparation_releases_ownership_after_exception(
             raise ValueError("injected owner failure")
     assert not index._stream_lock.locked()
     index.require_idle()
+    assert window is not None
     assert index.prepare_window(DATES[0], timedelta(0)) is window
 
 
