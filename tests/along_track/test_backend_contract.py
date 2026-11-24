@@ -657,15 +657,14 @@ def test_injected_backend_requires_callable_streams(
     "method_name",
     ["geographic_point_in_r_dt_batch", "geographic_nearest_neighbors_batch"],
 )
-def test_injected_backend_rejects_parallel_batches(
+def test_injected_backend_owns_parallel_batch_capabilities(
     injected_backend: tuple[AlongTrack, _FakeBackend],
     method_name: str,
 ) -> None:
     query, backend = injected_backend
     method = getattr(query, method_name)
-    with pytest.raises(NotImplementedError, match="parallel"):
-        list(method(FIELDS, LATITUDES, LONGITUDES, DATES, n_jobs=2))
-    assert backend.calls == []
+    assert len(list(method(FIELDS, LATITUDES, LONGITUDES, DATES, n_jobs=2))) == 3
+    assert backend.calls[0][1]["n_jobs"] == 2
 
 
 def test_injected_backend_rejects_postgres_sql_observation(

@@ -140,9 +140,10 @@ for selection and source/reference rules. No formal reference freeze is required
 ### Backend selection and capabilities
 
 `AlongTrack(config=...)` uses PostgreSQL by default. To supply another backend,
-construct `AlongTrack(backend=my_backend)`, where `my_backend` implements the four
+construct `AlongTrack(backend=my_backend)`, where `my_backend` implements the six
 methods in `AlongTrackBackend` (`geographic_point_in_r_dt`, its batch variant,
-`geographic_nearest_neighbors`, and its batch variant). The injected backend
+`geographic_nearest_neighbors`, its batch variant, and both streaming variants).
+The injected backend
 owns its own configuration and source access; passing `config=` alongside
 `backend=` is rejected. `AlongTrack` does not open a PostgreSQL connection or
 query a basin table on behalf of an injected backend. The PostgreSQL
@@ -159,11 +160,12 @@ Construction also requires callable `geographic_point_in_r_dt_stream` and
 raises `TypeError` naming that method.
 
 Both backends must return ordinary OceanDB `Dataset` results with the same
-fields, scaling, nearest `distance`, and empty/batch behavior. The supported
-indexed surface is serial (`n_jobs=1`); requesting parallel batches, SQL debug
-observation, or the completion-order streaming methods with an injected backend
-raises `AlongTrackCapabilityError`. SQL planning, cursors, and planner controls
-remain PostgreSQL-only. This interface does not add indexed entire-record
+fields, scaling, nearest `distance`, and empty/batch behavior. Each backend owns
+its execution limits: indexed ordered batches require `n_jobs=1`, while indexed
+streams support concurrent queries. Other injected backends may support parallel
+batches. SQL observation, planning, cursors, and planner controls remain
+PostgreSQL-only and otherwise raise `AlongTrackCapabilityError`.
+This interface does not add indexed entire-record
 queries or silently fall back to PostgreSQL for unsupported operations.
 PostgreSQL-only helpers such as `execute_read_query` and `cursor` remain
 available through `along_track.postgresql_backend`; requesting that property

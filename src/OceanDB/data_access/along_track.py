@@ -604,10 +604,6 @@ class AlongTrack:
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Return one radius-window result per center, in input order."""
         self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
-        if n_jobs != 1 and not isinstance(self.backend, PostgreSQLAlongTrackBackend):
-            raise AlongTrackCapabilityError(
-                "parallel radius batches are not supported by the indexed AlongTrack backend"
-            )
         return self.backend.geographic_point_in_r_dt_batch(
             fields,
             latitudes,
@@ -661,10 +657,6 @@ class AlongTrack:
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
         self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
-        if n_jobs != 1 and not isinstance(self.backend, PostgreSQLAlongTrackBackend):
-            raise AlongTrackCapabilityError(
-                "parallel nearest batches are not supported by the indexed AlongTrack backend"
-            )
         return self.backend.geographic_nearest_neighbors_batch(
             fields,
             latitudes,
