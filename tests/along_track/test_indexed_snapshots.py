@@ -14,7 +14,7 @@ import pytest
 from OceanDB.data_access.along_track import Mission
 from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
 from tests.along_track.test_indexed_backend import (
-    DATES, FULL_FIELDS, LATITUDE, LONGITUDE, TIME_RAW, _assert_source_row,
+    DATES, FULL_FIELDS, LATITUDE, LONGITUDE, TIME_RAW, _assert_source_row, _indexed_config,
     forbid_database_connections, source_layout)
 
 pytestmark = pytest.mark.unit
@@ -37,7 +37,7 @@ def test_query_snapshot_survives_window_change_and_refresh(
         variable.set_auto_maskandscale(False)
         variable[:] = np.asarray(TIME_RAW) + 100
 
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     index = backend._index
     window = index.prepare_window(DATES[1], timedelta(0), ["j2"])
     assert index._window is window
@@ -76,7 +76,7 @@ def test_exact_window_returns_the_same_handle(
     :param source_layout: Synthetic product root, cache, and source file.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     index = backend._index
     assert index._window is None
     window = index.prepare_window(DATES[1], timedelta(0), ["j2"])
@@ -94,7 +94,7 @@ def test_window_remains_usable_without_retaining_its_owner(
     :param source_layout: Synthetic product root, cache, and source file.
     """
     product, cache, source = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     window = backend._index.prepare_window(DATES[1], timedelta(0))
     owner = ref(backend._index)
     del backend
@@ -118,7 +118,7 @@ def test_query_uses_window_interface_without_private_layout_or_provenance(
     :param nearest: Exercise nearest ranking rather than radius membership.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     window = backend._index.prepare_window(DATES[1], timedelta(0))
 
     class QueryWindow:

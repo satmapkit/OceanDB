@@ -19,6 +19,7 @@ import numpy as np
 import psycopg
 import pytest
 
+from OceanDB.config import Config
 from OceanDB.data_access.along_track import (AlongTrack, AlongTrackBackend,
                                              Mission)
 from OceanDB.data_access.along_track_index import PreparedWindow, _Source
@@ -49,6 +50,19 @@ NEAREST_FIELDS: list[schema.along_track_fields] = [
     *schema.along_track_columns_schema,
     "delta_t",
 ]
+
+
+def _indexed_config(product: Path, cache: Path) -> Config:
+    """Use isolated source and cache paths without loading the local environment file.
+
+    :param product: Temporary source product root.
+    :param cache: Temporary disk-cache directory.
+    :returns: Explicit runtime settings for the indexed backend.
+    """
+    return Config.model_construct(
+        along_track_data_directory=str(product),
+        along_track_cache_directory=str(cache),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +105,7 @@ def indexed_client(source_layout: tuple[Path, Path, Path]) -> AlongTrack:
     """
     product, cache, _ = source_layout
     return AlongTrack(
-        backend=IndexedAlongTrackBackend(data_root=product, cache_dir=cache)
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
     )
 
 
@@ -733,7 +747,7 @@ def test_indexed_batches_defer_work_until_first_next(
     :param nearest: Exercise the nearest rather than radius batch.
     """
     product, cache, source = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     catalog_reads = backend.stats.catalog_reads
     assert catalog_reads == 1
     events = _observe_work(backend, monkeypatch)
@@ -776,7 +790,7 @@ def test_direct_batch_worker_and_chunk_errors_are_eager(
     :param chunk_size: Invalid chunk size, or the default for worker cases.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     events = _observe_work(backend, monkeypatch)
     with pytest.raises(ValueError, match="n_jobs=1 and positive chunk_size"):
         _query_batch(
@@ -809,7 +823,7 @@ def test_direct_batch_shape_fields_and_radius_errors_are_deferred(
     :param problem: Runtime validation failure to introduce.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     events = _observe_work(backend, monkeypatch)
     longitudes = [] if problem == "shape" else [LONGITUDE[0]]
     radius = {"negative": -1.0, "nan": float("nan"), "infinite": float("inf")}.get(
@@ -851,7 +865,7 @@ def test_facade_batches_defer_field_checks_until_first_next(
     :param empty: Supply no centers while retaining projection validation.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     events = _observe_work(backend, monkeypatch)
     # Mutate the shared mapping rather than rebinding only the backend's alias:
@@ -888,7 +902,7 @@ def test_facade_radius_batches_defer_radius_checks_until_first_next(
     :param radius: Negative or nonfinite radius.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     events = _observe_work(backend, monkeypatch)
     results = client.geographic_point_in_r_dt_batch(
@@ -921,7 +935,7 @@ def test_partial_batch_consumption_prepares_only_consumed_centers(
     :param facade: Enter through AlongTrack instead of the direct backend.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client: AlongTrackBackend = AlongTrack(backend=backend) if facade else backend
     events = _observe_work(backend, monkeypatch)
     indices = [4, 0, 5]
@@ -964,7 +978,7 @@ def test_empty_batch_skips_inventory_and_preparation(
     :param problem: Optional invalid projection or negative spatial limit.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client: AlongTrackBackend = AlongTrack(backend=backend) if facade else backend
     events = _observe_work(backend, monkeypatch)
     catalog_reads = backend.stats.catalog_reads
@@ -1012,7 +1026,7 @@ def test_nonempty_batch_validates_only_new_windows_selected_sources(
     """
     product, cache, source = source_layout
     _copy_shifted_mission_source(product, source, "j3", 100)
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     events = _observe_work(backend, monkeypatch)
     indices = [0, 0, 1]
     results = _query_batch(
@@ -1062,7 +1076,7 @@ def test_unselected_pinned_source_mutation_is_ignored_until_refresh(
         product, source, "j3", 100 if unselected_by == "time" else 0
     )
     missions: list[Mission] | None = ["j2"] if unselected_by == "mission" else None
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client: AlongTrackBackend = AlongTrack(backend=backend) if facade else backend
     warm = _query_batch(
         client,
@@ -1129,7 +1143,7 @@ def test_exact_window_reuse_canonicalizes_missions(
     """
     product, cache, source = source_layout
     _copy_shifted_mission_source(product, source, "j3", 1)
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     fields: list[schema.along_track_fields] = ["date_time", "mission"]
     selections: list[list[Mission] | None] = [
         None,
@@ -1204,7 +1218,7 @@ def test_exact_window_reuse_ignores_projection_radius_and_query_kind(
     :param source_layout: Temporary product root, cache, and literal source.
     """
     product, cache, _ = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     date = datetime(2024, 1, 2)
     half_window = timedelta(microseconds=2)
@@ -1281,10 +1295,10 @@ def test_prepared_window_all_four_queries_do_no_filesystem_work(
     :param file_cache: Decode the source or restart with a prepared disk cache.
     """
     product, cache, source = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     if file_cache == "disk":
         backend.prepare_window(DATES[4], timedelta(0))
-        backend = IndexedAlongTrackBackend(product, cache)
+        backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     date = datetime(2030, 1, 1) if window == "outside-coverage" else DATES[4]
     missions: list[Mission] | None = [] if window == "no-missions" else None
     backend.prepare_window(date, timedelta(0), missions)
@@ -1384,7 +1398,7 @@ def test_disk_cache_survives_restart_and_adjacent_time_windows(
 ) -> None:
     """Persist an index and return the same rows across nearby queries/restart."""
     product, cache, _ = source_layout
-    first_backend = IndexedAlongTrackBackend(product, cache)
+    first_backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     first = AlongTrack(backend=first_backend)
     fields: list[schema.along_track_fields] = ["date_time", "sla_filtered"]
     for date, half_window, expected in (
@@ -1412,7 +1426,7 @@ def test_disk_cache_survives_restart_and_adjacent_time_windows(
         path.is_file() for path in cache.rglob("*")
     ), "expected a persistent disk cache"
 
-    restarted_backend = IndexedAlongTrackBackend(product, cache)
+    restarted_backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     restarted = AlongTrack(backend=restarted_backend)
     again = restarted.geographic_point_in_r_dt(
         fields,
@@ -1446,7 +1460,7 @@ def test_changed_source_keeps_prepared_window_but_rejects_memory_and_disk_rebuil
     :param source_layout: Temporary product root, cache, and literal source.
     """
     product, cache, source = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     first = AlongTrack(backend=backend)
     before = first.geographic_point_in_r_dt(
         ["sla_filtered"],
@@ -1483,7 +1497,7 @@ def test_changed_source_keeps_prepared_window_but_rejects_memory_and_disk_rebuil
     assert backend.stats.memory_hits == 0
     assert backend.stats.window_builds == backend.stats.source_reads == 1
 
-    restarted_backend = IndexedAlongTrackBackend(product, cache)
+    restarted_backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     assert restarted_backend.stats.catalog_reads == 0
     assert len(list((cache / "files").glob("*.npy"))) == 1
     with pytest.raises(RuntimeError, match="source changed"):
@@ -1520,7 +1534,7 @@ def test_deleted_source_keeps_prepared_window_but_rejects_memory_and_disk_rebuil
     """
     product, cache, source = source_layout
     _copy_shifted_mission_source(product, source, "j3", 100)
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     first = AlongTrack(backend=backend)
     _assert_source_row(
         first.geographic_nearest_neighbors(
@@ -1552,7 +1566,7 @@ def test_deleted_source_keeps_prepared_window_but_rejects_memory_and_disk_rebuil
     assert backend.stats.memory_hits == 0
     assert backend.stats.window_builds == backend.stats.source_reads == 1
 
-    restarted = IndexedAlongTrackBackend(product, cache)
+    restarted = IndexedAlongTrackBackend(_indexed_config(product, cache))
     assert restarted.stats.catalog_reads == 0
     assert len(list((cache / "files").glob("*.npy"))) == 1
     with pytest.raises(RuntimeError, match="source disappeared"):
@@ -1586,7 +1600,7 @@ def test_corrupt_prepared_file_is_rebuilt_from_source(
     :param source_layout: Temporary product root, cache directory, and source.
     """
     product, cache, _ = source_layout
-    first = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    first = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = first.geographic_point_in_r_dt(
         ["date_time"],
         LATITUDE[0],
@@ -1600,7 +1614,7 @@ def test_corrupt_prepared_file_is_rebuilt_from_source(
     assert len(prepared_files) == 1
     prepared_files[0].write_bytes(b"truncated-cache")
 
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     rebuilt = AlongTrack(backend=backend).geographic_point_in_r_dt(
         ["date_time"],
         LATITUDE[0],
@@ -1634,7 +1648,7 @@ def test_default_netcdf_fill_without_attributes_stays_missing(
 
     with nc.Dataset(source) as dataset:
         assert np.ma.is_masked(dataset["sla_filtered"][0])
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = client.geographic_point_in_r_dt(
         ["sla_filtered", "track"],
         LATITUDE[0],
@@ -1664,7 +1678,7 @@ def test_changed_file_outside_window_keeps_snapshot_coverage_until_refresh(
         variable.set_auto_maskandscale(False)
         variable[:] = np.asarray(TIME_RAW) + 100
 
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     fields: list[schema.along_track_fields] = ["date_time"]
     initial = client.geographic_point_in_r_dt(
@@ -1719,7 +1733,7 @@ def test_unrecognized_source_mission_is_not_silently_included(
     product, cache, source = source_layout
     shutil.copyfile(source, source.with_name(SOURCE_NAME.replace("_j2_", "_unknown_")))
     with pytest.raises(ValueError, match="Unsupported mission"):
-        IndexedAlongTrackBackend(product, cache)
+        IndexedAlongTrackBackend(_indexed_config(product, cache))
 
 
 def test_duplicate_within_file_outside_query_window_fails_preparation(
@@ -1735,7 +1749,7 @@ def test_duplicate_within_file_outside_query_window_fails_preparation(
             variable = dataset[name]
             variable.set_auto_maskandscale(False)
             variable[5] = variable[4]
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     with pytest.raises(ValueError, match="Duplicate AlongTrack"):
         client.geographic_point_in_r_dt(
             ["date_time"],
@@ -1761,7 +1775,9 @@ def test_duplicate_scientific_keys_in_two_sources_fail(
             ds["sla_filtered"].set_auto_maskandscale(False)
             ds["sla_filtered"][0] = 999
     with pytest.raises(ValueError, match=re.compile("duplicate|unique", re.IGNORECASE)):
-        query = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+        query = AlongTrack(
+            backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+        )
         query.geographic_point_in_r_dt(
             ["date_time"],
             LATITUDE[0],
@@ -1789,7 +1805,7 @@ def test_nearest_exact_ties_use_date_not_source_order(
         times.set_auto_maskandscale(False)
         times[:4] = np.asarray(TIME_RAW[:4])[::-1]
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = client.geographic_nearest_neighbors(
         ["date_time", "sla_filtered"],
         0.0,
@@ -1832,7 +1848,7 @@ def test_nearest_coordinate_ties_use_latitude_then_stored_longitude(
         variable.set_auto_maskandscale(False)
         variable[:4] = TIME_RAW[0]
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = client.geographic_nearest_neighbors(
         ["latitude", "longitude", "date_time"],
         0.0,
@@ -1866,7 +1882,7 @@ def test_dateline_high_latitude_and_grid_geometry_reuse(
             variable.set_auto_maskandscale(False)
             variable[:2] = values
 
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     backend.prepare_grid([75.0, -1.0], [0.0, 0.0], radius=1)
     client = AlongTrack(backend=backend)
     for index, latitude in ((0, 75.0), (1, -1.0)):
@@ -1900,7 +1916,7 @@ def test_float32_scale_metadata_preserves_packed_oceandb_values(
         variable.delncattr("scale_factor")
         variable.setncattr("scale_factor", np.float32(0.001))
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = client.geographic_point_in_r_dt(
         ["sla_filtered"],
         LATITUDE[0],
@@ -1925,7 +1941,7 @@ def test_mismatched_source_scaling_warns_but_uses_oceandb_schema(
     with nc.Dataset(source, "r+") as dataset:
         dataset["sla_filtered"].setncattr("scale_factor", 0.002)
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     with pytest.warns(RuntimeWarning, match="differs from OceanDB schema"):
         result = client.geographic_point_in_r_dt(
             ["sla_filtered"],
@@ -1954,7 +1970,7 @@ def test_geographiclib_boundary_is_inclusive_not_vincenty_rounded(
             variable.set_auto_maskandscale(False)
             variable[0] = value
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     boundary = 110574.38855779878  # GeographicLib WGS84: (0, 0) to (1, 0).
     for result in (
         client.geographic_point_in_r_dt(
@@ -1996,7 +2012,7 @@ def test_nearest_geodesic_tie_not_broken_by_vincenty_rounding(
             variable.set_auto_maskandscale(False)
             variable[:2] = values
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     result = client.geographic_nearest_neighbors(
         ["date_time", "longitude"],
         45.0,
@@ -2020,7 +2036,9 @@ def test_cell_count_has_a_safe_bound(source_layout: tuple[Path, Path, Path]) -> 
     """
     product, cache, _ = source_layout
     with pytest.raises(ValueError, match="index is too large"):
-        IndexedAlongTrackBackend(product, cache, cell_size_degrees=0.001)
+        IndexedAlongTrackBackend(
+            _indexed_config(product, cache), cell_size_degrees=0.001
+        )
 
 
 # These exact integer offsets encode the independent TIME_UTC literals, without
@@ -2296,7 +2314,7 @@ def test_multifile_projection_preserves_provenance_after_cell_sort(
             strict=True,
         )
     )
-    client = AlongTrack(backend=IndexedAlongTrackBackend(product, cache))
+    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
     center = datetime(2024, 1, 2, 0, 0, 5)
     radius = client.geographic_point_in_r_dt(
         FULL_FIELDS,
@@ -2332,7 +2350,7 @@ def test_refresh_visibility_geometry_and_cumulative_counters(
     :param source_layout: Isolated product root, disk cache, and literal asset.
     """
     product, cache, source = source_layout
-    backend = IndexedAlongTrackBackend(product, cache)
+    backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     backend.prepare_grid([LATITUDE[0]], [LONGITUDE[0]], radius=0)
     client = AlongTrack(backend=backend)
     original = client.geographic_point_in_r_dt(
@@ -2438,7 +2456,9 @@ def test_returned_dataset_survives_eviction_window_change_and_refresh(
     product, cache, source = source_layout
     second = _clone_shifted_reference_source(source)
     # One six-row prepared file fits, but the two files cannot both be retained.
-    backend = IndexedAlongTrackBackend(product, cache, max_cache_bytes=1024)
+    backend = IndexedAlongTrackBackend(
+        _indexed_config(product, cache), max_cache_bytes=1024
+    )
     client = AlongTrack(backend=backend)
     center = DATES[1]
     if nearest:
