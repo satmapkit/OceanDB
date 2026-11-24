@@ -4,6 +4,7 @@ from typing import NoReturn
 
 import pytest
 
+from OceanDB.data_access.along_track import AlongTrack as AlongTrackFacade
 from OceanDB.data_access.along_track import Mission
 from OceanDB.data_access.along_track import \
     PostgreSQLAlongTrackBackend as AlongTrack
@@ -223,10 +224,10 @@ def test_empty_batches_and_streams_still_reject_invalid_limits(
     chunk_size: int,
     message: str,
 ) -> None:
+    query = AlongTrackFacade(backend=query_without_execution)
     with pytest.raises(ValueError, match=message):
         list(
-            method(
-                query_without_execution,
+            getattr(query, method.__name__)(
                 fields=["track"],
                 latitudes=[],
                 longitudes=[],

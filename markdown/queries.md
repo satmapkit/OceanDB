@@ -181,6 +181,8 @@ Its batch and stream methods reject unequal input lengths and require positive
 `n_jobs` and `chunk_size` before dispatch. Backend query methods may assume these
 common checks have passed; backends retain capability restrictions such as
 indexed ordered batches requiring `n_jobs=1`.
+The basin job planner is internal (`_plan_by_basin`); use `AlongTrack` rather
+than calling the planner directly to obtain validated worker limits.
 
 All six query methods reject unknown fields before backend dispatch, even for
 empty requests. The requested fields are captured when the method is called;

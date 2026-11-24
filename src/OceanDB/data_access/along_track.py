@@ -7,7 +7,7 @@ from OceanDB.along_track_missions import Mission as Mission
 from OceanDB.config import Config
 from OceanDB.data_access.base_query import (BaseReadQuery, QueryObserver,
                                             QuerySpec)
-from OceanDB.data_access.query_plan import plan_by_basin
+from OceanDB.data_access.query_plan import _plan_by_basin
 from OceanDB.ocean_data.basins import BasinConnections, BasinMask
 from OceanDB.ocean_data.dataset import Dataset
 from OceanDB.schemas.along_track_schema import (along_track_fields,
@@ -298,7 +298,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
             query_spec=query_spec,
             fields=fields,
             params_batch=params_batch,
-            plan=plan_by_basin(basin_ids, n_jobs=n_jobs, chunk_size=chunk_size),
+            plan=_plan_by_basin(basin_ids, n_jobs=n_jobs, chunk_size=chunk_size),
             dataset_name="along_track",
         )
 
@@ -460,7 +460,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
             query_spec=query_spec,
             fields=fields,
             params_batch=params_batch,
-            plan=plan_by_basin(basin_ids, n_jobs=n_jobs, chunk_size=chunk_size),
+            plan=_plan_by_basin(basin_ids, n_jobs=n_jobs, chunk_size=chunk_size),
             dataset_name="along_track",
         )
 

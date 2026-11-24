@@ -4,7 +4,7 @@ from typing import NoReturn
 import pytest
 
 from OceanDB.data_access.base_query import BaseReadQuery, QueryPlan
-from OceanDB.data_access.query_plan import plan_by_basin
+from OceanDB.data_access.query_plan import _plan_by_basin
 from OceanDB.query_spec import QuerySpec
 
 
@@ -118,7 +118,7 @@ def test_execute_batch_read_query_stream_emits_indexed_results(monkeypatch):
 def test_plan_by_basin_groups_by_lookup_basin_and_assigns_every_index():
     basin_ids = [1, 2, 1, 1, 3, 2, 1]
 
-    plan = plan_by_basin(basin_ids, n_jobs=2, chunk_size=2)
+    plan = _plan_by_basin(basin_ids, n_jobs=2, chunk_size=2)
     plan.validate(len(basin_ids))
 
     chunk_indices = {}
@@ -136,9 +136,9 @@ def test_plan_by_basin_groups_by_lookup_basin_and_assigns_every_index():
 
 
 def test_plan_by_basin_rejects_invalid_limits():
-    for n_jobs, chunk_size in [(0, 1), (1, 0)]:
+    for n_jobs, chunk_size in [(1, 0)]:
         with pytest.raises(ValueError):
-            plan_by_basin([1], n_jobs=n_jobs, chunk_size=chunk_size)
+            _plan_by_basin([1], n_jobs=n_jobs, chunk_size=chunk_size)
 
 
 @pytest.fixture

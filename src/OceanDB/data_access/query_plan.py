@@ -3,14 +3,13 @@
 from OceanDB.data_access.base_query import QueryPlan
 
 
-def plan_by_basin(basin_ids: list[int], *, n_jobs: int, chunk_size: int) -> QueryPlan:
+def _plan_by_basin(basin_ids: list[int], *, n_jobs: int, chunk_size: int) -> QueryPlan:
     """Group indices by lookup basin, chunk them, and balance jobs by size.
 
+    Worker limits are validated by the ``AlongTrack`` facade.
     Basin identity here is the lookup basin for each point, not its connected
     basin set. Every input index is assigned to exactly one chunk.
     """
-    if n_jobs < 1:
-        raise ValueError("n_jobs must be at least 1")
     if chunk_size < 1:
         raise ValueError("chunk_size must be at least 1")
 
