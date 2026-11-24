@@ -349,8 +349,6 @@ class IndexedAlongTrackBackend:
         :param chunk_size: Maximum outstanding centers per worker.
         :returns: Indexed results in completion order.
         """
-        if time_window < timedelta(0):
-            raise ValueError("time_window must be nonnegative")
         if not latitudes:
             return
         with self._index.preparation() as prepare_window:

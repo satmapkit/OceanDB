@@ -427,6 +427,29 @@ def test_facade_guards_radius_before_backend_dispatch(
     assert backend.calls == []
 
 
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "geographic_point_in_r_dt",
+        "geographic_nearest_neighbors",
+        "geographic_point_in_r_dt_batch",
+        "geographic_nearest_neighbors_batch",
+        "geographic_point_in_r_dt_stream",
+        "geographic_nearest_neighbors_stream",
+    ],
+)
+def test_facade_guards_time_window_before_backend_dispatch(
+    injected_backend: tuple[AlongTrack, _FakeBackend], method_name: str
+) -> None:
+    query, backend = injected_backend
+    with pytest.raises(ValueError, match="time_window must be nonnegative"):
+        if method_name.endswith(("_batch", "_stream")):
+            getattr(query, method_name)(FIELDS, [], [], [], time_window=-WINDOW)
+        else:
+            getattr(query, method_name)(FIELDS, 10.0, 20.0, DATE, time_window=-WINDOW)
+    assert backend.calls == []
+
+
 def test_injected_backend_preserves_scalar_defaults(
     injected_backend: tuple[AlongTrack, _FakeBackend],
 ) -> None:

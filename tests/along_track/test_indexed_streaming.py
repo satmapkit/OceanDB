@@ -596,6 +596,17 @@ def test_owner_preparation_releases_ownership_after_exception(
     assert index.prepare_window(DATES[0], timedelta(0)) is window
 
 
+def test_direct_preparation_still_guards_negative_windows(
+    backend: IndexedAlongTrackBackend,
+) -> None:
+    """Keep both independently callable preparation routes validated."""
+    with pytest.raises(ValueError, match="time_window must be nonnegative"):
+        backend.prepare_window(DATES[0], timedelta(days=-1))
+    with backend._index.preparation() as prepare_window:
+        with pytest.raises(ValueError, match="time_window must be nonnegative"):
+            prepare_window(DATES[0], timedelta(days=-1), None)
+
+
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
 def test_stream_preserves_source_change_errors(
     backend: IndexedAlongTrackBackend,
