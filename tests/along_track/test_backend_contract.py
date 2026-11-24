@@ -444,6 +444,52 @@ def test_injected_backend_preserves_scalar_defaults(
     ]
 
 
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "geographic_point_in_r_dt",
+        "geographic_nearest_neighbors",
+        "geographic_point_in_r_dt_batch",
+        "geographic_nearest_neighbors_batch",
+        "geographic_point_in_r_dt_stream",
+        "geographic_nearest_neighbors_stream",
+    ],
+)
+def test_facade_guards_fields_before_backend_dispatch(
+    injected_backend: tuple[AlongTrack, _FakeBackend],
+    monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
+) -> None:
+    query, backend = injected_backend
+    monkeypatch.delitem(along_track_schema, "track")
+    with pytest.raises(ValueError, match="Unknown AlongTrack fields"):
+        if method_name.endswith(("_batch", "_stream")):
+            getattr(query, method_name)(FIELDS, [], [], [])
+        else:
+            getattr(query, method_name)(FIELDS, 10.0, 20.0, DATE)
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "geographic_point_in_r_dt_batch",
+        "geographic_nearest_neighbors_batch",
+        "geographic_point_in_r_dt_stream",
+        "geographic_nearest_neighbors_stream",
+    ],
+)
+def test_facade_captures_fields_before_iteration(
+    injected_backend: tuple[AlongTrack, _FakeBackend], method_name: str
+) -> None:
+    query, backend = injected_backend
+    fields = FIELDS.copy()
+    results = getattr(query, method_name)(fields, LATITUDES, LONGITUDES, DATES)
+    fields.append("distance")
+    list(results)
+    assert backend.calls[0][1]["fields"] == FIELDS
+
+
 def test_injected_backend_forwards_batches_in_input_order(
     injected_backend: tuple[AlongTrack, _FakeBackend],
 ) -> None:

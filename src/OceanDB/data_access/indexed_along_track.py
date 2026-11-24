@@ -231,8 +231,6 @@ class IndexedAlongTrackBackend:
             requested.append("distance")
         data: dict[along_track_fields, np.ndarray] = {}
         for name in requested:
-            if name not in along_track_schema:
-                raise ValueError(f"Unknown AlongTrack field: {name}")
             values: NDArray[np.generic]
             if name == "distance":
                 values = distances
@@ -314,9 +312,6 @@ class IndexedAlongTrackBackend:
         :returns: One result per center in input order.
         """
         self._index.require_idle()
-        unknown = set(fields).difference(along_track_schema)
-        if unknown:
-            raise ValueError(f"Unknown AlongTrack fields: {sorted(unknown)}")
         if radius is not None and (not np.isfinite(radius) or radius < 0):
             raise ValueError("radius must be finite and nonnegative")
         for latitude, longitude, date in zip(latitudes, longitudes, dates, strict=True):
@@ -360,9 +355,6 @@ class IndexedAlongTrackBackend:
         """
         if n_jobs < 1 or chunk_size < 1:
             raise ValueError("n_jobs and chunk_size must be at least 1")
-        unknown = set(fields).difference(along_track_schema)
-        if unknown:
-            raise ValueError(f"Unknown AlongTrack fields: {sorted(unknown)}")
         if radius is not None and (not np.isfinite(radius) or radius < 0):
             raise ValueError("radius must be finite and nonnegative")
         if time_window < timedelta(0):
@@ -377,7 +369,6 @@ class IndexedAlongTrackBackend:
             ] = Queue()
             capacity = Semaphore(n_jobs * chunk_size)
             stopped = Event()
-            fields = fields.copy()
             missions = None if missions is None else missions.copy()
 
             def publish(

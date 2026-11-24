@@ -21,6 +21,8 @@ class AlongTrackBackend(Protocol):
     with the selection, projection, and ordering semantics in the AlongTrack
     scientific contract. SQL execution and database ownership are not part of
     this interface.
+
+    Query implementations receive fields validated and captured by ``AlongTrack``.
     """
 
     def geographic_point_in_r_dt(
@@ -551,6 +553,14 @@ class AlongTrack:
         return self._postgresql("PostgreSQL database access")
 
     @staticmethod
+    def _guard_fields(fields: list[along_track_fields]) -> list[along_track_fields]:
+        """Reject unknown fields and return a stable projection for this request."""
+        unknown = set(fields).difference(along_track_schema)
+        if unknown:
+            raise ValueError(f"Unknown AlongTrack fields: {sorted(unknown)}")
+        return fields.copy()
+
+    @staticmethod
     def _guard_batch(
         latitudes: list[float],
         longitudes: list[float],
@@ -585,6 +595,7 @@ class AlongTrack:
         missions: list[Mission] | None = None,
     ) -> Dataset[along_track_fields] | None:
         """Return the backend's scalar radius-window result."""
+        fields = self._guard_fields(fields)
         return self.backend.geographic_point_in_r_dt(
             fields, latitude, longitude, date, radius, time_window, missions
         )
@@ -603,6 +614,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Return one radius-window result per center, in input order."""
+        fields = self._guard_fields(fields)
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_batch(
             fields,
@@ -628,6 +640,7 @@ class AlongTrack:
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
         """Return up to three nearest eligible observations."""
+        fields = self._guard_fields(fields)
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
         return self.backend.geographic_nearest_neighbors(
@@ -654,6 +667,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Return up to three neighbors per center, in input order."""
+        fields = self._guard_fields(fields)
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
@@ -683,6 +697,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream radius-window results through the selected backend."""
+        fields = self._guard_fields(fields)
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_stream(
             fields,
@@ -710,6 +725,7 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream nearest-neighbor results through the selected backend."""
+        fields = self._guard_fields(fields)
         if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
             raise ValueError("max_radius must be finite and non-negative")
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)

@@ -181,6 +181,10 @@ Its batch and stream methods reject unequal input lengths before dispatch.
 Backend query methods are implementation entry points and may assume those
 lengths have already been checked.
 
+All six query methods reject unknown fields before backend dispatch, even for
+empty requests. The requested fields are captured when the method is called;
+later edits to the caller's list do not change an in-flight batch or stream.
+
 Along-track radius membership and returned `distance` values use WGS84 ellipsoidal
 geodesic distance in meters. Nearest-neighbor queries rank all observations eligible
 under the time, mission, and basin filters by that same distance, then return up to

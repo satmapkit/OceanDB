@@ -850,13 +850,13 @@ def test_facade_batch_rejects_invalid_inputs_before_work(
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
 @pytest.mark.parametrize("empty", [False, True], ids=["nonempty", "empty"])
-def test_facade_batches_defer_field_checks_until_first_next(
+def test_facade_batches_validate_fields_before_dispatch(
     source_layout: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     nearest: bool,
     empty: bool,
 ) -> None:
-    """Reject unknown fields on iteration, including through the facade.
+    """Reject unknown fields at the facade, including for empty input.
 
     :param source_layout: Temporary product root, cache, and source.
     :param monkeypatch: Scoped shared-schema and work-boundary patcher.
@@ -867,20 +867,16 @@ def test_facade_batches_defer_field_checks_until_first_next(
     backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     events = _observe_work(backend, monkeypatch)
-    # Mutate the shared mapping rather than rebinding only the backend's alias:
-    # an incorrectly eager facade validator must see the same unknown field.
     monkeypatch.delitem(schema.along_track_schema, "track")
-    results = _query_batch(
-        client,
-        nearest,
-        ["track"],
-        [] if empty else [LATITUDE[0]],
-        [] if empty else [LONGITUDE[0]],
-        [] if empty else [DATES[0]],
-    )
-    assert events == _WorkEvents()
     with pytest.raises(ValueError, match="Unknown AlongTrack fields"):
-        next(results)
+        _query_batch(
+            client,
+            nearest,
+            ["track"],
+            [] if empty else [LATITUDE[0]],
+            [] if empty else [LONGITUDE[0]],
+            [] if empty else [DATES[0]],
+        )
     assert events == _WorkEvents()
     assert backend.stats.source_reads == backend.stats.window_builds == 0
 
@@ -978,28 +974,25 @@ def test_empty_batch_skips_inventory_and_preparation(
     """
     product, cache, _ = source_layout
     backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
-    client: AlongTrackBackend = AlongTrack(backend=backend) if facade else backend
+    client: AlongTrackBackend = (
+        AlongTrack(backend=backend) if facade or problem == "fields" else backend
+    )
     events = _observe_work(backend, monkeypatch)
     catalog_reads = backend.stats.catalog_reads
     radius = -1.0 if problem == "radius" else 0.0
     if problem == "fields":
         monkeypatch.delitem(schema.along_track_schema, "track")
-    if problem == "radius" and nearest and facade:
-        with pytest.raises(ValueError, match="max_radius must be finite"):
-            _query_batch(client, nearest, ["track"], [], [], [], radius=radius)
-    else:
+    if problem is None:
         results = _query_batch(client, nearest, ["track"], [], [], [], radius=radius)
         assert events == _WorkEvents()
-        if problem is None:
-            assert list(results) == []
-        else:
-            message = (
-                "Unknown AlongTrack fields"
-                if problem == "fields"
-                else "radius must be finite"
-            )
-            with pytest.raises(ValueError, match=message):
-                next(results)
+        assert list(results) == []
+    else:
+        message = (
+            "Unknown AlongTrack fields" if problem == "fields" else "radius must be finite"
+        )
+        with pytest.raises(ValueError, match=message):
+            results = _query_batch(client, nearest, ["track"], [], [], [], radius=radius)
+            next(results)
     assert events == _WorkEvents()
     assert backend.stats.catalog_reads == catalog_reads
     assert (
