@@ -712,6 +712,8 @@ class AlongTrack:
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream nearest-neighbor results through the selected backend."""
+        if max_radius is not None and (not isfinite(max_radius) or max_radius < 0):
+            raise ValueError("max_radius must be finite and non-negative")
         self._validate_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_nearest_neighbors_stream(
             fields,
