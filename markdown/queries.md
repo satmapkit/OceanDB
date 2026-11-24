@@ -177,9 +177,10 @@ and streams (empty latitude, longitude, and date lists) yield zero results.
 Input lengths and worker/chunk limits are still validated.
 
 Use `AlongTrack` for query validation, including with the indexed backend.
-Its batch and stream methods reject unequal input lengths before dispatch.
-Backend query methods are implementation entry points and may assume those
-lengths have already been checked.
+Its batch and stream methods reject unequal input lengths and require positive
+`n_jobs` and `chunk_size` before dispatch. Backend query methods may assume these
+common checks have passed; backends retain capability restrictions such as
+indexed ordered batches requiring `n_jobs=1`.
 
 All six query methods reject unknown fields before backend dispatch, even for
 empty requests. The requested fields are captured when the method is called;

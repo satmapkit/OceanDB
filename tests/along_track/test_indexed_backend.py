@@ -773,28 +773,38 @@ def test_indexed_batches_defer_work_until_first_next(
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-@pytest.mark.parametrize("n_jobs, chunk_size", [(0, 16), (2, 16), (1, 0), (1, -1)])
-def test_direct_batch_worker_and_chunk_errors_are_eager(
+@pytest.mark.parametrize(
+    "n_jobs, chunk_size, message",
+    [
+        (0, 16, "n_jobs must be at least 1"),
+        (2, 16, "indexed batches require n_jobs=1"),
+        (1, 0, "chunk_size must be at least 1"),
+        (1, -1, "chunk_size must be at least 1"),
+    ],
+)
+def test_facade_batch_worker_and_chunk_errors_are_eager(
     source_layout: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     nearest: bool,
     n_jobs: int,
     chunk_size: int,
+    message: str,
 ) -> None:
-    """Direct wrappers validate their limits without starting the generator.
+    """Facade limits and indexed capabilities fail before starting the generator.
 
     :param source_layout: Temporary product root, cache, and source.
     :param monkeypatch: Scoped work-boundary patcher.
     :param nearest: Exercise the nearest rather than radius batch.
     :param n_jobs: Invalid worker count, or one for chunk cases.
     :param chunk_size: Invalid chunk size, or the default for worker cases.
+    :param message: Expected common-limit or indexed-capability error.
     """
     product, cache, _ = source_layout
     backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     events = _observe_work(backend, monkeypatch)
-    with pytest.raises(ValueError, match="n_jobs=1 and positive chunk_size"):
+    with pytest.raises(ValueError, match=message):
         _query_batch(
-            backend,
+            AlongTrack(backend=backend),
             nearest,
             ["track"],
             [],

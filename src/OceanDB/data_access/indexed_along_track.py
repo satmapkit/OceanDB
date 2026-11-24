@@ -349,8 +349,6 @@ class IndexedAlongTrackBackend:
         :param chunk_size: Maximum outstanding centers per worker.
         :returns: Indexed results in completion order.
         """
-        if n_jobs < 1 or chunk_size < 1:
-            raise ValueError("n_jobs and chunk_size must be at least 1")
         if time_window < timedelta(0):
             raise ValueError("time_window must be nonnegative")
         if not latitudes:
@@ -447,7 +445,7 @@ class IndexedAlongTrackBackend:
         :param chunk_size: Outstanding centers per worker, default sixteen.
         :returns: One ``(input_index, Dataset | None)`` per center, in completion
             order. ``None`` means no match, not failure. Empty input yields nothing.
-        :raises ValueError: On iteration, for invalid inputs or nonpositive limits.
+        :raises ValueError: On iteration, for invalid inputs.
         :raises RuntimeError: If another stream is active or sources have changed.
 
         Preparation is serial; spatial queries run concurrently on read-only
@@ -501,7 +499,7 @@ class IndexedAlongTrackBackend:
         :param n_jobs: Maximum query threads, default four.
         :param chunk_size: Outstanding centers per worker, default sixteen.
         :returns: One indexed Dataset or ``None`` per center, in completion order.
-        :raises ValueError: On iteration, for invalid inputs or nonpositive limits.
+        :raises ValueError: On iteration, for invalid inputs.
         :raises RuntimeError: If another stream is active or sources have changed.
         """
         return self._stream(
@@ -548,8 +546,8 @@ class IndexedAlongTrackBackend:
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Yield radius-window results serially in input order."""
-        if n_jobs != 1 or chunk_size < 1:
-            raise ValueError("indexed batches require n_jobs=1 and positive chunk_size")
+        if n_jobs != 1:
+            raise ValueError("indexed batches require n_jobs=1")
         return self._batch(
             fields,
             latitudes,
@@ -599,8 +597,8 @@ class IndexedAlongTrackBackend:
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Yield three-nearest results serially in input order."""
-        if n_jobs != 1 or chunk_size < 1:
-            raise ValueError("indexed batches require n_jobs=1 and positive chunk_size")
+        if n_jobs != 1:
+            raise ValueError("indexed batches require n_jobs=1")
         return self._batch(
             fields,
             latitudes,
