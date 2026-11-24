@@ -154,6 +154,10 @@ on their stored observation basin IDs. An indexed implementation is **not yet
 bundled**; #198 will integrate one using OceanDB's existing downloaded NetCDF
 files without changing PostgreSQL ingestion.
 
+Construction also requires callable `geographic_point_in_r_dt_stream` and
+`geographic_nearest_neighbors_stream` methods; a missing or noncallable method
+raises `TypeError` naming that method.
+
 Both backends must return ordinary OceanDB `Dataset` results with the same
 fields, scaling, nearest `distance`, and empty/batch behavior. The supported
 indexed surface is serial (`n_jobs=1`); requesting parallel batches, SQL debug
