@@ -404,6 +404,29 @@ def test_injected_backend_rejects_invalid_nearest_radius(
     assert backend.calls == []
 
 
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "geographic_point_in_r_dt",
+        "geographic_point_in_r_dt_batch",
+        "geographic_point_in_r_dt_stream",
+    ],
+)
+@pytest.mark.parametrize("radius", [-1.0, float("nan"), float("inf")])
+def test_facade_guards_radius_before_backend_dispatch(
+    injected_backend: tuple[AlongTrack, _FakeBackend],
+    method_name: str,
+    radius: float,
+) -> None:
+    query, backend = injected_backend
+    with pytest.raises(ValueError, match="radius must be finite"):
+        if method_name.endswith(("_batch", "_stream")):
+            getattr(query, method_name)(FIELDS, [], [], [], radius=radius)
+        else:
+            getattr(query, method_name)(FIELDS, 10.0, 20.0, DATE, radius=radius)
+    assert backend.calls == []
+
+
 def test_injected_backend_preserves_scalar_defaults(
     injected_backend: tuple[AlongTrack, _FakeBackend],
 ) -> None:

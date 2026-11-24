@@ -9,7 +9,8 @@ from typing import Literal, NoReturn, TypedDict
 
 import pytest
 
-from OceanDB.data_access.along_track import Mission
+from OceanDB.data_access.along_track import AlongTrack as AlongTrackFacade
+from OceanDB.data_access.along_track import AlongTrackBackend, Mission
 from OceanDB.data_access.along_track import \
     PostgreSQLAlongTrackBackend as AlongTrack
 from OceanDB.data_access.base_query import QueryPlan
@@ -75,7 +76,7 @@ def captured_query(
 
 
 def _nearest_results(
-    query: AlongTrack,
+    query: AlongTrackBackend,
     surface: Surface,
     radius_options: _RadiusOptions,
     missions: list[Mission] | None = None,
@@ -212,5 +213,5 @@ def test_invalid_nearest_radius_fails_before_query_building(
 
     monkeypatch.setattr(query, "_build_basin_query_batch", fail_build)
     with pytest.raises(ValueError, match="max_radius must be finite and non-negative"):
-        _nearest_results(query, surface, {"max_radius": max_radius})
+        _nearest_results(AlongTrackFacade(backend=query), surface, {"max_radius": max_radius})
     assert not executions

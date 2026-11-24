@@ -131,8 +131,6 @@ class IndexedAlongTrackBackend:
         :param radius: Inclusive WGS84 radius in meters.
         :returns: Row indices and their corresponding distances.
         """
-        if not np.isfinite(radius) or radius < 0:
-            raise ValueError("radius must be finite and nonnegative")
         active = window.rows
         candidates = window.candidates(latitude, longitude, radius)
         if not len(candidates):
@@ -312,8 +310,6 @@ class IndexedAlongTrackBackend:
         :returns: One result per center in input order.
         """
         self._index.require_idle()
-        if radius is not None and (not np.isfinite(radius) or radius < 0):
-            raise ValueError("radius must be finite and nonnegative")
         for latitude, longitude, date in zip(latitudes, longitudes, dates, strict=True):
             yield self._query(
                 self._index.prepare_window(date, time_window, missions),
@@ -355,8 +351,6 @@ class IndexedAlongTrackBackend:
         """
         if n_jobs < 1 or chunk_size < 1:
             raise ValueError("n_jobs and chunk_size must be at least 1")
-        if radius is not None and (not np.isfinite(radius) or radius < 0):
-            raise ValueError("radius must be finite and nonnegative")
         if time_window < timedelta(0):
             raise ValueError("time_window must be nonnegative")
         if not latitudes:

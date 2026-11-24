@@ -185,6 +185,10 @@ All six query methods reject unknown fields before backend dispatch, even for
 empty requests. The requested fields are captured when the method is called;
 later edits to the caller's list do not change an in-flight batch or stream.
 
+`AlongTrack` also validates `radius` and `max_radius` before dispatch, including
+for empty batches and streams. Limits must be finite and nonnegative;
+`max_radius=None` means unbounded. Direct backend query calls assume valid limits.
+
 Along-track radius membership and returned `distance` values use WGS84 ellipsoidal
 geodesic distance in meters. Nearest-neighbor queries rank all observations eligible
 under the time, mission, and basin filters by that same distance, then return up to

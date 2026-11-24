@@ -883,13 +883,13 @@ def test_facade_batches_validate_fields_before_dispatch(
 
 @pytest.mark.parametrize("empty", [False, True], ids=["nonempty", "empty"])
 @pytest.mark.parametrize("radius", [-1.0, float("nan"), float("inf")])
-def test_facade_radius_batches_defer_radius_checks_until_first_next(
+def test_facade_radius_batches_validate_radius_before_dispatch(
     source_layout: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     empty: bool,
     radius: float,
 ) -> None:
-    """Keep radius validation deferred, unlike the facade's nearest-cap check.
+    """Reject invalid radii at the facade before starting a batch.
 
     :param source_layout: Temporary product root, cache, and source.
     :param monkeypatch: Scoped work-boundary patcher.
@@ -900,16 +900,14 @@ def test_facade_radius_batches_defer_radius_checks_until_first_next(
     backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client = AlongTrack(backend=backend)
     events = _observe_work(backend, monkeypatch)
-    results = client.geographic_point_in_r_dt_batch(
-        ["track"],
-        [] if empty else [LATITUDE[0]],
-        [] if empty else [LONGITUDE[0]],
-        [] if empty else [DATES[0]],
-        radius=radius,
-    )
-    assert events == _WorkEvents()
     with pytest.raises(ValueError, match="radius must be finite"):
-        next(results)
+        client.geographic_point_in_r_dt_batch(
+            ["track"],
+            [] if empty else [LATITUDE[0]],
+            [] if empty else [LONGITUDE[0]],
+            [] if empty else [DATES[0]],
+            radius=radius,
+        )
     assert events == _WorkEvents()
     assert backend.stats.source_reads == backend.stats.window_builds == 0
 
@@ -975,7 +973,7 @@ def test_empty_batch_skips_inventory_and_preparation(
     product, cache, _ = source_layout
     backend = IndexedAlongTrackBackend(_indexed_config(product, cache))
     client: AlongTrackBackend = (
-        AlongTrack(backend=backend) if facade or problem == "fields" else backend
+        AlongTrack(backend=backend) if facade or problem is not None else backend
     )
     events = _observe_work(backend, monkeypatch)
     catalog_reads = backend.stats.catalog_reads
