@@ -317,7 +317,8 @@ class BaseReadQuery(OceanDB):
             Schema to be used when parsing the input data (rows) into the output dataset
 
         :param rows:
-            Input data, as retrieved from:
+            Nonempty input data; callers must handle empty results before calling.
+            Rows are retrieved with:
 
             .. code-block:: python
 
@@ -327,9 +328,6 @@ class BaseReadQuery(OceanDB):
 
 
         """
-        if not rows:
-            raise ValueError("rows must be nonempty")
-
         data: dict[K, np.ndarray] = {}
         dtypes: dict[K, type] = {}
 

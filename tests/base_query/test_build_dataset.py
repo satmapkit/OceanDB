@@ -1,10 +1,14 @@
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Mapping
+from unittest.mock import Mock, patch
 
 import pytest
 
+from OceanDB.config import Config
 from OceanDB.data_access.base_query import BaseReadQuery
 from OceanDB.ocean_data.ocean_data import ColumnField
+from OceanDB.query_spec import QuerySpec
 from tests.database.fixtures import *
 
 pytestmark = pytest.mark.unit
@@ -133,8 +137,27 @@ def test_build_dataset_row_count_matches_returned_columns(config):
     assert len(result["y"]) == result.row_count
 
 
-def test_build_dataset_raises_on_empty_rows(config):
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_empty_results_skip_dataset_construction(config: Config, batch: bool) -> None:
     base_query = BaseReadQuery(config=config)
+    cursor = Mock()
+    cursor.fetchall.return_value = []
+    cursor.nextset.return_value = None
+    query_spec = QuerySpec[str]("SELECT 1 WHERE FALSE", {})
 
-    with pytest.raises(ValueError, match="rows must be nonempty"):
-        base_query._build_dataset(schema={}, rows=[])
+    with (
+        patch.object(base_query, "cursor", return_value=nullcontext(cursor)),
+        patch.object(base_query, "_build_dataset") as build_dataset,
+    ):
+        if batch:
+            assert list(
+                base_query.execute_batch_read_query(
+                    query_spec, fields=[], params_batch=[{}]
+                )
+            ) == [None]
+        else:
+            assert base_query.execute_read_query(
+                query_spec, fields=[], params={}
+            ) is None
+        cursor.fetchall.assert_called_once()
+        build_dataset.assert_not_called()
