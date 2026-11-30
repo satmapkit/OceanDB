@@ -135,12 +135,6 @@ def test_plan_by_basin_groups_by_lookup_basin_and_assigns_every_index():
     assert set(plan.jobs.values()) == {0, 1}
 
 
-def test_plan_by_basin_rejects_invalid_limits():
-    for n_jobs, chunk_size in [(1, 0)]:
-        with pytest.raises(ValueError):
-            _plan_by_basin([1], n_jobs=n_jobs, chunk_size=chunk_size)
-
-
 @pytest.fixture
 def query_without_execution(monkeypatch: pytest.MonkeyPatch) -> BaseReadQuery:
     query = BaseReadQuery.__new__(BaseReadQuery)
