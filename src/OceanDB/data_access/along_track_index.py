@@ -213,7 +213,8 @@ class AlongTrackIndex:
     The instance is not generally thread-safe. :meth:`preparation` gives a stream
     exclusive preparation ownership while query workers retain immutable windows.
 
-    :param data_root: ``ALONG_TRACK_DATA_DIRECTORY`` or its product directory.
+    :param data_root: ``ALONG_TRACK_DATA_DIRECTORY``, its product directory,
+        or a flat NetCDF directory.
     :param cache_dir: Directory for reusable, versioned local cache artifacts.
     :param cell_size_degrees: Cell width, dividing both 180 and 360 degrees.
     :param max_cache_bytes: Approximate retained per-file RAM limit, not windows.
@@ -384,7 +385,7 @@ class AlongTrackIndex:
         path = Path(relative)
         if (
             path.is_absolute()
-            or len(path.parts) != 4
+            or len(path.parts) not in (1, 4)
             or ".." in path.parts
             or path.as_posix() != relative
             or path.suffix != ".nc"
@@ -492,10 +493,12 @@ class AlongTrackIndex:
         previous = {source.path: source for source in self._read_catalog() or ()}
         journal_path = self._catalog_path.with_suffix(".progress.jsonl")
         previous.update(self._resume_catalog(journal_path))
-        paths = sorted(self.data_root.glob("*/*/*/*.nc"))
+        paths = sorted(
+            (*self.data_root.glob("*.nc"), *self.data_root.glob("*/*/*/*.nc"))
+        )
         if not paths:
             raise FileNotFoundError(
-                f"No mission/year/month/*.nc files under {self.data_root}"
+                f"No *.nc or mission/year/month/*.nc files under {self.data_root}"
             )
         sources: list[_Source] = []
         with journal_path.open("ab") as journal:

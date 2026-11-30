@@ -15,7 +15,7 @@ REPO_ROOT = TESTS_DIR.parent
 
 
 @pytest.fixture
-def config():
+def config(tmp_path: Path) -> Config:
     along_track_data_directory = os.environ.get(
         "OCEANDB_TEST_ALONG_TRACK_DATA_DIRECTORY",
         str(REPO_ROOT / "tests" / "data" / "along_track"),
@@ -33,6 +33,7 @@ def config():
         postgres_password=os.environ.get("OCEANDB_TEST_POSTGRES_PASSWORD", "postgres"),
         postgres_database=os.environ.get("OCEANDB_TEST_POSTGRES_DATABASE", "ocean"),
         along_track_data_directory=along_track_data_directory,
+        along_track_cache_directory=str(tmp_path / "along_track_cache"),
         eddy_data_directory=eddy_data_directory,
         copernicus_username=os.environ.get("OCEANDB_TEST_COPERNICUS_USERNAME", "none"),
         copernicus_password=os.environ.get("OCEANDB_TEST_COPERNICUS_PASSWORD", "none"),

@@ -31,6 +31,7 @@ from tests.data.along_track_reference.generate import (BASIN_ID, CYCLE,
                                                        ROW_COUNT, SCIENCE,
                                                        SOURCE_NAME, TIME_RAW,
                                                        TIME_UTC, TRACK)
+from tests.database.fixtures import config as config
 
 pytestmark = pytest.mark.unit
 
@@ -105,6 +106,12 @@ def indexed_client(source_layout: tuple[Path, Path, Path]) -> AlongTrack:
     """
     product, cache, _ = source_layout
     return AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+
+
+def test_backends_share_database_fixture_config(config: Config) -> None:
+    postgres = AlongTrack(config=config)
+    indexed = IndexedAlongTrackBackend(config)
+    assert postgres.postgresql_backend.config is indexed.config is config
 
 
 def _assert_source_row(

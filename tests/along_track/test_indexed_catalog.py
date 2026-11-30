@@ -21,15 +21,20 @@ _ASSET = Path(__file__).parents[1] / "data" / "along_track_reference" / SOURCE_N
 _DATE = datetime.fromisoformat(TIME_UTC[0].removesuffix("Z"))
 
 
-@pytest.fixture
-def source_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+@pytest.fixture(params=[False, True], ids=["nested", "flat"])
+def source_layout(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> tuple[Path, Path, Path]:
     """Copy the literal NetCDF fixture into the discovery layout.
 
     :param tmp_path: Isolated pytest temporary directory.
+    :param request: Whether to use a flat source layout.
     :returns: Product root, cache directory, and source path.
     """
+    flat: object = request.param
+    assert isinstance(flat, bool)
     product = tmp_path / "product"
-    month = product / "mission" / "2024" / "01"
+    month = product if flat else product / "mission" / "2024" / "01"
     month.mkdir(parents=True)
     source = month / SOURCE_NAME
     shutil.copyfile(_ASSET, source)
@@ -96,7 +101,7 @@ def test_explicit_refresh_discovers_and_publishes_actual_coverage(
     """
     product, cache, source = source_layout
     backend = indexed.AlongTrackIndex(product, cache)
-    backend.prepare_window(_DATE, timedelta(0))
+    assert len(backend.prepare_window(_DATE, timedelta(0)).rows) == 1
     added = _append_source(source)
     with nc.Dataset(added, "r+") as dataset:
         dataset["time"][:] = dataset["time"][:] + 100
@@ -115,6 +120,23 @@ def test_explicit_refresh_discovers_and_publishes_actual_coverage(
     restarted = indexed.AlongTrackIndex(product, cache)
     assert restarted._sources == backend._sources
     assert restarted.stats.catalog_reads == 0
+
+
+def test_mixed_layout_discovers_both_in_sorted_order(
+    source_layout: tuple[Path, Path, Path],
+) -> None:
+    """Include both supported layouts in one deterministic inventory.
+
+    :param source_layout: Product root, cache directory, and source.
+    """
+    product, cache, source = source_layout
+    added = product / SOURCE_NAME
+    if added == source:
+        added = product / "c2" / "2024" / "01" / SOURCE_NAME
+    added.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, added)
+    backend = indexed.AlongTrackIndex(product, cache)
+    assert [entry.path for entry in backend._sources] == sorted((source, added))
 
 
 @pytest.mark.parametrize(

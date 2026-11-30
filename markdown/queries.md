@@ -151,9 +151,15 @@ implementation uses the packaged basin mask and connection table for center
 connectivity; an indexed implementation must apply the same basin definitions
 to satisfy the scientific contract, not QuickMap's polygon policy.
 Existing databases should be checked against the packaged table before relying
-on their stored observation basin IDs. An indexed implementation is **not yet
-bundled**; #198 will integrate one using OceanDB's existing downloaded NetCDF
-files without changing PostgreSQL ingestion.
+on their stored observation basin IDs.
+
+`AlongTrack(config=config)` and
+`AlongTrack(backend=IndexedAlongTrackBackend(config))` accept the same `Config`.
+Import `IndexedAlongTrackBackend` from `OceanDB.data_access.indexed_along_track`.
+Its `ALONG_TRACK_DATA_DIRECTORY` may contain flat `*.nc` files or the downloaded
+`mission/year/month/*.nc` layout, directly or under the product directory.
+Set `ALONG_TRACK_CACHE_DIRECTORY` explicitly to a writable cache directory.
+New sources become visible only after calling the indexed backend's `refresh()`.
 
 Construction also requires callable `geographic_point_in_r_dt_stream` and
 `geographic_nearest_neighbors_stream` methods; a missing or noncallable method

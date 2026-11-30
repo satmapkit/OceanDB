@@ -43,7 +43,8 @@ class IndexedAlongTrackBackend:
 
     :param config: Runtime settings; defaults to ``Config()``, which loads ``.env``.
         Uses ``ALONG_TRACK_DATA_DIRECTORY`` or its product directory for sources
-        and ``ALONG_TRACK_CACHE_DIRECTORY`` for reusable local cache artifacts.
+        (flat ``*.nc`` or ``mission/year/month/*.nc``) and
+        ``ALONG_TRACK_CACHE_DIRECTORY`` for reusable local cache artifacts.
     :param cell_size_degrees: Spatial index cell width (must divide 180 and 360).
     :param max_cache_bytes: Approximate upper bound for retained per-file RAM,
         excluding active and in-flight windows.
