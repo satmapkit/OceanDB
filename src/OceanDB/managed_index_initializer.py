@@ -14,14 +14,10 @@ class ManagedIndexInitializer(ManagedIndexOceanDB):
         return value.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
     def _iter_partition_months(
-        self, start_date: datetime, end_date: datetime
+        self, start_month: datetime, end_month: datetime
     ) -> list[datetime]:
-        start_month = self._normalize_month_start(start_date)
-        end_month = self._normalize_month_start(end_date)
-        if end_month < start_month:
-            raise ValueError("end_date must be greater than or equal to start_date")
-
-        months = []
+        """List inclusive months from normalized, ordered month starts."""
+        months: list[datetime] = []
         current = start_month
         while current <= end_month:
             months.append(current)
@@ -55,21 +51,21 @@ class ManagedIndexInitializer(ManagedIndexOceanDB):
     ) -> dict[str, list[str] | str]:
         """Create a managed index on existing monthly along-track partitions.
 
-        The date range is inclusive. Partitions absent from the database are reported
-        in the result rather than created.
+        The month range is inclusive. Missing partitions are reported, not created.
+        Dates are normalized and validated before resource lookup or database access.
 
-        Args:
-            logical_name: Logical name of the partitionable managed index.
-            start_date: First month on which to create the index.
-            end_date: Last month on which to create the index.
-
-        Returns:
-            Index metadata and lists of created and missing partitions.
-
-        Raises:
-            ValueError: If the index is unknown, is not partitionable, or the date
-                range is reversed.
+        :param logical_name: Logical name of the partitionable managed index.
+        :param start_date: Date in the first month to index.
+        :param end_date: Date in the last month to index.
+        :returns: Index metadata and lists of created and missing partitions.
+        :raises ValueError: If the index is unknown, is not partitionable, or the
+            end month precedes the start month.
         """
+        start_month = self._normalize_month_start(start_date)
+        end_month = self._normalize_month_start(end_date)
+        if end_month < start_month:
+            raise ValueError("end_date must be greater than or equal to start_date")
+
         index_info = self.managed_indices.partitionable_along_track_index_definition(
             logical_name
         )
@@ -79,7 +75,7 @@ class ManagedIndexInitializer(ManagedIndexOceanDB):
         created_partitions = []
         missing_partitions = []
 
-        for month in self._iter_partition_months(start_date, end_date):
+        for month in self._iter_partition_months(start_month, end_month):
             partition_name = self._along_track_partition_name(month)
             if partition_name not in existing_partitions:
                 missing_partitions.append(partition_name)

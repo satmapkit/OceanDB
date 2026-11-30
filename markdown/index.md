@@ -73,6 +73,9 @@ This command:
 - finds the monthly along-track partitions between the given dates
 - creates the partition-specific indexes for those partitions
 
+The library's `create_along_track_index_by_partition()` validates the inclusive
+month range before database access; dates within the same month are equivalent.
+
 After creation, you can confirm the partition coverage for that logical index:
 
 ```bash
