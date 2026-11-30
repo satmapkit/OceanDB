@@ -12,10 +12,9 @@ decisive boundaries and ties without a spatial selection tolerance.
 """
 
 import math
-from importlib import import_module
-from typing import Protocol, runtime_checkable
 
 import numpy as np
+from geographiclib.geodesic import Geodesic
 
 # Smaller than the minimum WGS84 meridional radius of curvature, so a
 # WGS84 geodesic of length r cannot have a spherical angular separation
@@ -25,24 +24,6 @@ WGS84_A_M = 6_378_137.0
 WGS84_F = 1 / 298.257223563
 WGS84_B_M = WGS84_A_M * (1 - WGS84_F)
 MAX_WGS84_DISTANCE_M = 20_003_932.0
-
-
-@runtime_checkable
-class _InverseGeodesic(Protocol):
-    """The small GeographicLib interface needed for Vincenty's fallback."""
-
-    def Inverse(
-        self, lat1: float, lon1: float, lat2: float, lon2: float
-    ) -> dict[str, float]:
-        """Return an inverse geodesic record including ``s12``.
-
-        :param lat1: Starting latitude in degrees.
-        :param lon1: Starting longitude in degrees.
-        :param lat2: Ending latitude in degrees.
-        :param lon2: Ending longitude in degrees.
-        :returns: GeographicLib's inverse record with distance in meters.
-        """
-        ...
 
 
 def exact_wgs84_distance_m(
@@ -60,17 +41,12 @@ def exact_wgs84_distance_m(
     :param longitude: Query-center longitude in degrees.
     :param latitude: Query-center latitude in degrees.
     :returns: Exact inverse-geodesic distances in meters.
-    :raises TypeError: If GeographicLib's required interface is unavailable.
     """
-    geodesic_type = getattr(import_module("geographiclib.geodesic"), "Geodesic", None)
-    geodesic = getattr(geodesic_type, "WGS84", None)
-    if not isinstance(geodesic, _InverseGeodesic):
-        raise TypeError("GeographicLib does not provide a WGS84 inverse geodesic")
     return np.asarray(
         [
-            geodesic.Inverse(float(latitude), float(longitude), float(lat), float(lon))[
-                "s12"
-            ]
+            Geodesic.WGS84.Inverse(
+                float(latitude), float(longitude), float(lat), float(lon)
+            )["s12"]
             for lon, lat in zip(longitudes, latitudes, strict=True)
         ],
         dtype=np.float64,
