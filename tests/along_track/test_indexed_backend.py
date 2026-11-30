@@ -104,9 +104,7 @@ def indexed_client(source_layout: tuple[Path, Path, Path]) -> AlongTrack:
     :returns: Public AlongTrack facade using the indexed backend.
     """
     product, cache, _ = source_layout
-    return AlongTrack(
-        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
-    )
+    return AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
 
 
 def _assert_source_row(
@@ -996,10 +994,14 @@ def test_empty_batch_skips_inventory_and_preparation(
         assert list(results) == []
     else:
         message = (
-            "Unknown AlongTrack fields" if problem == "fields" else "radius must be finite"
+            "Unknown AlongTrack fields"
+            if problem == "fields"
+            else "radius must be finite"
         )
         with pytest.raises(ValueError, match=message):
-            results = _query_batch(client, nearest, ["track"], [], [], [], radius=radius)
+            results = _query_batch(
+                client, nearest, ["track"], [], [], [], radius=radius
+            )
             next(results)
     assert events == _WorkEvents()
     assert backend.stats.catalog_reads == catalog_reads
@@ -1600,7 +1602,9 @@ def test_corrupt_prepared_file_is_rebuilt_from_source(
     :param source_layout: Temporary product root, cache directory, and source.
     """
     product, cache, _ = source_layout
-    first = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    first = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = first.geographic_point_in_r_dt(
         ["date_time"],
         LATITUDE[0],
@@ -1648,7 +1652,9 @@ def test_default_netcdf_fill_without_attributes_stays_missing(
 
     with nc.Dataset(source) as dataset:
         assert np.ma.is_masked(dataset["sla_filtered"][0])
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = client.geographic_point_in_r_dt(
         ["sla_filtered", "track"],
         LATITUDE[0],
@@ -1749,7 +1755,9 @@ def test_duplicate_within_file_outside_query_window_fails_preparation(
             variable = dataset[name]
             variable.set_auto_maskandscale(False)
             variable[5] = variable[4]
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     with pytest.raises(ValueError, match="Duplicate AlongTrack"):
         client.geographic_point_in_r_dt(
             ["date_time"],
@@ -1805,7 +1813,9 @@ def test_nearest_exact_ties_use_date_not_source_order(
         times.set_auto_maskandscale(False)
         times[:4] = np.asarray(TIME_RAW[:4])[::-1]
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = client.geographic_nearest_neighbors(
         ["date_time", "sla_filtered"],
         0.0,
@@ -1848,7 +1858,9 @@ def test_nearest_coordinate_ties_use_latitude_then_stored_longitude(
         variable.set_auto_maskandscale(False)
         variable[:4] = TIME_RAW[0]
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = client.geographic_nearest_neighbors(
         ["latitude", "longitude", "date_time"],
         0.0,
@@ -1916,7 +1928,9 @@ def test_float32_scale_metadata_preserves_packed_oceandb_values(
         variable.delncattr("scale_factor")
         variable.setncattr("scale_factor", np.float32(0.001))
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = client.geographic_point_in_r_dt(
         ["sla_filtered"],
         LATITUDE[0],
@@ -1941,7 +1955,9 @@ def test_mismatched_source_scaling_warns_but_uses_oceandb_schema(
     with nc.Dataset(source, "r+") as dataset:
         dataset["sla_filtered"].setncattr("scale_factor", 0.002)
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     with pytest.warns(RuntimeWarning, match="differs from OceanDB schema"):
         result = client.geographic_point_in_r_dt(
             ["sla_filtered"],
@@ -1970,7 +1986,9 @@ def test_geographiclib_boundary_is_inclusive_not_vincenty_rounded(
             variable.set_auto_maskandscale(False)
             variable[0] = value
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     boundary = 110574.38855779878  # GeographicLib WGS84: (0, 0) to (1, 0).
     for result in (
         client.geographic_point_in_r_dt(
@@ -2012,7 +2030,9 @@ def test_nearest_geodesic_tie_not_broken_by_vincenty_rounding(
             variable.set_auto_maskandscale(False)
             variable[:2] = values
 
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     result = client.geographic_nearest_neighbors(
         ["date_time", "longitude"],
         45.0,
@@ -2314,7 +2334,9 @@ def test_multifile_projection_preserves_provenance_after_cell_sort(
             strict=True,
         )
     )
-    client = AlongTrack(backend=IndexedAlongTrackBackend(_indexed_config(product, cache)))
+    client = AlongTrack(
+        backend=IndexedAlongTrackBackend(_indexed_config(product, cache))
+    )
     center = datetime(2024, 1, 2, 0, 0, 5)
     radius = client.geographic_point_in_r_dt(
         FULL_FIELDS,

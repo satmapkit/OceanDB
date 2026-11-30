@@ -531,7 +531,9 @@ class AlongTrack:
             "geographic_nearest_neighbors_stream",
         ):
             if not callable(getattr(self.backend, method_name, None)):
-                raise TypeError(f"AlongTrack backend must provide callable {method_name}")
+                raise TypeError(
+                    f"AlongTrack backend must provide callable {method_name}"
+                )
 
     def _postgresql(self, operation: str) -> PostgreSQLAlongTrackBackend:
         if not isinstance(self.backend, PostgreSQLAlongTrackBackend):

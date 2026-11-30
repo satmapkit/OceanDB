@@ -14,8 +14,8 @@ import pytest
 from OceanDB.data_access.along_track import Mission
 from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
 from tests.along_track.test_indexed_backend import (
-    DATES, FULL_FIELDS, LATITUDE, LONGITUDE, TIME_RAW, _assert_source_row, _indexed_config,
-    forbid_database_connections, source_layout)
+    DATES, FULL_FIELDS, LATITUDE, LONGITUDE, TIME_RAW, _assert_source_row,
+    _indexed_config, forbid_database_connections, source_layout)
 
 pytestmark = pytest.mark.unit
 

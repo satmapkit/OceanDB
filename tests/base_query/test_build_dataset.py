@@ -156,8 +156,8 @@ def test_empty_results_skip_dataset_construction(config: Config, batch: bool) ->
                 )
             ) == [None]
         else:
-            assert base_query.execute_read_query(
-                query_spec, fields=[], params={}
-            ) is None
+            assert (
+                base_query.execute_read_query(query_spec, fields=[], params={}) is None
+            )
         cursor.fetchall.assert_called_once()
         build_dataset.assert_not_called()

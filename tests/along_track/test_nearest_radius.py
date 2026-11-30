@@ -213,5 +213,7 @@ def test_invalid_nearest_radius_fails_before_query_building(
 
     monkeypatch.setattr(query, "_build_basin_query_batch", fail_build)
     with pytest.raises(ValueError, match="max_radius must be finite and non-negative"):
-        _nearest_results(AlongTrackFacade(backend=query), surface, {"max_radius": max_radius})
+        _nearest_results(
+            AlongTrackFacade(backend=query), surface, {"max_radius": max_radius}
+        )
     assert not executions
