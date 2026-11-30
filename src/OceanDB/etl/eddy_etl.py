@@ -24,22 +24,9 @@ class EddyETL(OceanDBETL):
         on_progress: ProgressCallback | None = None,
         init_database_if_not_exists: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
-        from OceanDB.OceanDB_Initializer import OceanDBInit
-
-        ocean_db_init = OceanDBInit(config=self.config)
-        database_initialized = (
-            ocean_db_init.database_exists()
-            and ocean_db_init.table_exists(self.eddy_table_name)
+        self._ensure_database_initialized(
+            self.eddy_table_name, init_database_if_not_exists
         )
-
-        if not database_initialized:
-            if not init_database_if_not_exists:
-                raise RuntimeError(
-                    f"Database '{ocean_db_init.db_name}' is not initialized. "
-                    "Run database initialization first or set "
-                    "init_database_if_not_exists=True."
-                )
-            ocean_db_init.initialize_database()
 
         eddy_directory = Path(self.config.eddy_data_directory)
         processed_files: list[dict[str, Any]] = []

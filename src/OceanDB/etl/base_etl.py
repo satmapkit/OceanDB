@@ -47,6 +47,25 @@ class OceanDBETL(OceanDB):
                 color=True,
             )
 
+    def _ensure_database_initialized(
+        self, table_name: str, init_database_if_not_exists: bool
+    ) -> None:
+        """Require an initialized ingest target, initializing only with opt-in."""
+        from OceanDB.OceanDB_Initializer import OceanDBInit
+
+        ocean_db_init = OceanDBInit(config=self.config)
+        database_initialized = (
+            ocean_db_init.database_exists() and ocean_db_init.table_exists(table_name)
+        )
+        if not database_initialized:
+            if not init_database_if_not_exists:
+                raise RuntimeError(
+                    f"Database '{ocean_db_init.db_name}' is not initialized. "
+                    "Run database initialization first or set "
+                    "init_database_if_not_exists=True."
+                )
+            ocean_db_init.initialize_database()
+
     def _table_has_rows(self, table_name: str) -> bool:
         query = sql.SQL("SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)").format(
             table=sql.Identifier(table_name)

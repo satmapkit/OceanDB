@@ -143,9 +143,12 @@ def test_ingest_rejects_uninitialized_database(monkeypatch, tmp_path):
     assert initializer.checked_tables == []
 
 
-def test_ingest_initializes_database_when_enabled(monkeypatch, tmp_path):
+@pytest.mark.parametrize("database_exists", [False, True])
+def test_ingest_initializes_database_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, database_exists: bool
+) -> None:
     etl = create_etl(tmp_path)
-    initializer = FakeOceanDBInit(database_exists=True, table_exists=False)
+    initializer = FakeOceanDBInit(database_exists=database_exists, table_exists=False)
     configure_initializer(monkeypatch, etl, initializer)
     monkeypatch.setattr(
         etl,
@@ -159,7 +162,7 @@ def test_ingest_initializes_database_when_enabled(monkeypatch, tmp_path):
     result = etl.ingest(["j3"], init_database_if_not_exists=True)
 
     assert result["matched_count"] == 0
-    assert initializer.checked_tables == ["along_track"]
+    assert initializer.checked_tables == (["along_track"] if database_exists else [])
     assert initializer.initialize_calls == 1
 
 
