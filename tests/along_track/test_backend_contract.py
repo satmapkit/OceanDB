@@ -158,6 +158,7 @@ class _FakeBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
         self.calls.append(
@@ -170,6 +171,7 @@ class _FakeBackend:
                     date=date,
                     time_window=time_window,
                     missions=missions,
+                    n_points=n_points,
                     max_radius=max_radius,
                 ),
             )
@@ -185,6 +187,7 @@ class _FakeBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 1,
         chunk_size: int = 16,
@@ -199,6 +202,7 @@ class _FakeBackend:
                     dates=dates,
                     time_window=time_window,
                     missions=missions,
+                    n_points=n_points,
                     max_radius=max_radius,
                     n_jobs=n_jobs,
                     chunk_size=chunk_size,
@@ -218,6 +222,7 @@ class _FakeBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
@@ -232,6 +237,7 @@ class _FakeBackend:
                     dates=dates,
                     time_window=time_window,
                     missions=missions,
+                    n_points=n_points,
                     max_radius=max_radius,
                     n_jobs=n_jobs,
                     chunk_size=chunk_size,
@@ -323,6 +329,7 @@ def test_injected_backend_forwards_scalar_queries_and_returns_the_same_datasets(
                 date=DATE,
                 time_window=WINDOW,
                 missions=missions,
+                n_points=3,
                 max_radius=50_000.0,
             ),
         ),
@@ -484,6 +491,7 @@ def test_injected_backend_preserves_scalar_defaults(
                 date=DATE,
                 time_window=timedelta(days=10),
                 missions=None,
+                n_points=3,
                 max_radius=None,
             ),
         ),
@@ -596,6 +604,7 @@ def test_injected_backend_forwards_batches_in_input_order(
                 dates=DATES,
                 time_window=WINDOW,
                 missions=missions,
+                n_points=3,
                 max_radius=50_000.0,
                 n_jobs=1,
                 chunk_size=1,
@@ -652,6 +661,7 @@ def test_injected_backend_preserves_batch_defaults(
                 dates=DATES,
                 time_window=timedelta(days=10),
                 missions=None,
+                n_points=3,
                 max_radius=None,
                 n_jobs=1,
                 chunk_size=16,
@@ -672,6 +682,8 @@ def test_injected_backend_forwards_streams_without_reordering(
     expected: dict[str, object] = dict(
         fields=FIELDS, latitudes=LATITUDES, longitudes=LONGITUDES, dates=DATES
     )
+    if nearest:
+        expected["n_points"] = 3
     if defaults:
         expected.update(
             time_window=timedelta(days=10), missions=None, n_jobs=4, chunk_size=16

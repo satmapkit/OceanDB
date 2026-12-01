@@ -1,0 +1,175 @@
+"""First-stage nearest-neighbor count validation and delegation."""
+
+from datetime import datetime
+from typing import Literal, TypedDict
+from unittest.mock import Mock
+
+import pytest
+
+from OceanDB.data_access.along_track import (
+    AlongTrack,
+    AlongTrackBackend,
+    PostgreSQLAlongTrackBackend,
+)
+from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
+
+pytestmark = pytest.mark.unit
+
+Shape = Literal["scalar", "batch", "stream"]
+SHAPES: tuple[Shape, ...] = ("scalar", "batch", "stream")
+DATE = datetime(2020, 1, 1)
+
+
+class CountArgument(TypedDict, total=False):
+    n_points: int
+
+
+def _query(
+    backend: AlongTrack | AlongTrackBackend,
+    shape: Shape,
+    n_points: int = 3,
+    *,
+    empty: bool = False,
+    omit_count: bool = False,
+) -> object:
+    """Call and consume one nearest-query shape.
+
+    :param backend: Public facade or direct backend.
+    :param shape: Scalar, ordered-batch, or streaming query.
+    :param n_points: Explicit count.
+    :param empty: Supply empty center lists for batch and stream queries.
+    :param omit_count: Exercise the public default by omitting the keyword.
+    :returns: Scalar result or fully consumed generator results.
+    """
+    kwargs: CountArgument = {} if omit_count else {"n_points": n_points}
+    if shape == "scalar":
+        return backend.geographic_nearest_neighbors(
+            ["latitude"], 0.0, 0.0, DATE, **kwargs
+        )
+    latitudes = [] if empty else [0.0]
+    longitudes = [] if empty else [0.0]
+    dates = [] if empty else [DATE]
+    if shape == "batch":
+        return list(
+            backend.geographic_nearest_neighbors_batch(
+                ["latitude"], latitudes, longitudes, dates, **kwargs
+            )
+        )
+    return list(
+        backend.geographic_nearest_neighbors_stream(
+            ["latitude"], latitudes, longitudes, dates, **kwargs
+        )
+    )
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("n_points", [None, 3, 1, 5])
+def test_facade_forwards_count_and_defaults_to_three(
+    monkeypatch: pytest.MonkeyPatch, shape: Shape, n_points: int | None
+) -> None:
+    """Forward the requested count without restricting backend capabilities.
+
+    :param monkeypatch: Replace direct backend methods with resource-free stubs.
+    :param shape: Query shape under test.
+    :param n_points: Explicit count, or omitted keyword.
+    """
+    backend = object.__new__(PostgreSQLAlongTrackBackend)
+    scalar = Mock(return_value=None)
+    batch = Mock(return_value=iter([None]))
+    stream = Mock(return_value=iter([(0, None)]))
+    monkeypatch.setattr(backend, "geographic_nearest_neighbors", scalar)
+    monkeypatch.setattr(backend, "geographic_nearest_neighbors_batch", batch)
+    monkeypatch.setattr(backend, "geographic_nearest_neighbors_stream", stream)
+
+    result = _query(
+        AlongTrack(backend=backend),
+        shape,
+        3 if n_points is None else n_points,
+        omit_count=n_points is None,
+    )
+
+    expected = {"scalar": None, "batch": [None], "stream": [(0, None)]}
+    assert result == expected[shape]
+    selected = {"scalar": scalar, "batch": batch, "stream": stream}[shape]
+    assert selected.call_count == 1
+    assert selected.call_args.kwargs["n_points"] == (
+        3 if n_points is None else n_points
+    )
+    assert sum(stub.call_count for stub in (scalar, batch, stream)) == 1
+
+
+@pytest.mark.parametrize(
+    "shape,empty",
+    [
+        ("scalar", False),
+        ("batch", False),
+        ("batch", True),
+        ("stream", False),
+        ("stream", True),
+    ],
+)
+@pytest.mark.parametrize("n_points", [0, -1, True, False, 3.0, 1.5, "3", None])
+def test_facade_rejects_invalid_count_before_backend(
+    monkeypatch: pytest.MonkeyPatch, shape: Shape, empty: bool, n_points: int
+) -> None:
+    """Reject malformed counts even when no centers need querying.
+
+    :param monkeypatch: Install backend calls that must never be reached.
+    :param shape: Query shape under test.
+    :param empty: Whether center lists are empty.
+    :param n_points: Runtime-invalid value supplied by parametrization.
+    """
+    backend = object.__new__(PostgreSQLAlongTrackBackend)
+    forbidden = Mock(side_effect=AssertionError("backend must not be called"))
+    for method in (
+        "geographic_nearest_neighbors",
+        "geographic_nearest_neighbors_batch",
+        "geographic_nearest_neighbors_stream",
+    ):
+        monkeypatch.setattr(backend, method, forbidden)
+    facade = AlongTrack(backend=backend)
+
+    with pytest.raises(ValueError, match="^n_points must be a positive integer$"):
+        _query(facade, shape, n_points, empty=empty)
+    forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "backend_type,label",
+    [
+        (PostgreSQLAlongTrackBackend, "PostgreSQL"),
+        (IndexedAlongTrackBackend, "indexed"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shape,empty",
+    [
+        ("scalar", False),
+        ("batch", False),
+        ("batch", True),
+        ("stream", False),
+        ("stream", True),
+    ],
+)
+@pytest.mark.parametrize("n_points", [1, 2, 4, 10])
+def test_direct_backends_reject_unsupported_count_before_resources(
+    backend_type: type[PostgreSQLAlongTrackBackend] | type[IndexedAlongTrackBackend],
+    label: str,
+    shape: Shape,
+    empty: bool,
+    n_points: int,
+) -> None:
+    """Reject unsupported counts on uninitialized, resource-free backends.
+
+    :param backend_type: Concrete backend class.
+    :param label: Backend name in the error message.
+    :param shape: Query shape under test.
+    :param empty: Whether center lists are empty.
+    :param n_points: Positive count not yet supported by either backend.
+    """
+    backend = object.__new__(backend_type)
+    with pytest.raises(
+        ValueError,
+        match=f"^{label} backend currently supports only n_points=3$",
+    ):
+        _query(backend, shape, n_points, empty=empty)

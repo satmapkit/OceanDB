@@ -312,6 +312,15 @@ See [tests/along_track/test_spatiotemporal_queries.py](/Users/mddarr/delat/azath
 
 Returns the nearest along-track observations around a point, constrained by time window and basin-aware filtering.
 
+All three nearest-neighbor methods accept keyword-only `n_points=3`, the maximum
+number of neighbors per center. It must be a positive integer. Both backends
+currently support only `3`; other counts raise `ValueError` before query execution,
+including for empty batches. PostgreSQL ordered-batch capability errors are raised
+when the generator is iterated. Fewer eligible observations still produce fewer
+rows (or `None` when there are no matches).
+Injected backends must accept the `n_points` keyword on all three methods; the
+facade forwards it even when the caller uses the default.
+
 Parameters:
 
 - `fields`
@@ -319,6 +328,7 @@ Parameters:
 - `date`
 - `time_window`
 - `missions`
+- `n_points`: keyword-only maximum neighbor count, default `3` (currently the only supported count)
 - `max_radius`: keyword-only inclusive distance cap in meters, default `None` (unbounded)
 
 Example:
@@ -361,6 +371,7 @@ Parameters:
 - `dates`
 - `time_window`
 - `missions`
+- `n_points`: keyword-only maximum neighbors per center, default `3` (currently the only supported count)
 - `max_radius`: keyword-only inclusive distance cap in meters, default `None` (unbounded)
 - `n_jobs` (defaults to `1`, preserving sequential execution)
 - `chunk_size` (maximum query points in one chunk)
@@ -400,7 +411,7 @@ The query surface is implemented in [src/OceanDB/data_access/along_track.py](/Us
 
 Streaming version of `geographic_nearest_neighbors_batch(...)`, yielding
 `(input_index, Dataset | None)` pairs as workers finish. It accepts the same
-query parameters, including keyword-only `max_radius=None` (unbounded), with
+query parameters, including keyword-only `n_points=3` and `max_radius=None` (unbounded), with
 `n_jobs=4` and `chunk_size=16` by default. A bounded call uses, for example,
 `max_radius=500_000.0` for an inclusive 500 km cap.
 

@@ -22,7 +22,8 @@ class AlongTrackBackend(Protocol):
     scientific contract. SQL execution and database ownership are not part of
     this interface.
 
-    Query implementations receive fields validated and captured by ``AlongTrack``.
+    Query implementations receive fields validated and captured by ``AlongTrack``
+    and a positive integer ``n_points`` for nearest-neighbor operations.
     """
 
     def geographic_point_in_r_dt(
@@ -81,6 +82,7 @@ class AlongTrackBackend(Protocol):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None: ...
 
@@ -93,6 +95,7 @@ class AlongTrackBackend(Protocol):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 1,
         chunk_size: int = 16,
@@ -107,6 +110,7 @@ class AlongTrackBackend(Protocol):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
@@ -311,6 +315,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
         """
@@ -341,12 +346,15 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         :param max_radius:
             Inclusive WGS84 ellipsoidal distance cap in meters; must be finite
             and non-negative. ``None`` (default) leaves distance unbounded.
+        :param n_points:
+            Maximum neighbors to return; currently only ``3`` is supported.
         :returns:
             A :class:`Dataset <OceanDB.ocean_data.dataset.Dataset>` with up to
             three rows in the order above, including ``distance``, or ``None``
             if no observations match.
         :raises ValueError:
-            If ``max_radius`` is negative, NaN, or infinite.
+            If ``max_radius`` is negative, NaN, or infinite, or ``n_points`` is
+            unsupported.
         """
 
         return next(
@@ -357,6 +365,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
                 dates=[date],
                 time_window=time_window,
                 missions=missions,
+                n_points=n_points,
                 max_radius=max_radius,
             )
         )
@@ -370,6 +379,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 1,
         chunk_size: int = 16,
@@ -397,6 +407,8 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         :param max_radius:
             Inclusive WGS84 ellipsoidal distance cap in meters; must be finite
             and non-negative. ``None`` (default) leaves distance unbounded.
+        :param n_points:
+            Maximum neighbors per center; currently only ``3`` is supported.
         :param n_jobs:
             Number of worker jobs, at least one; defaults to ``1``.
         :param chunk_size:
@@ -408,7 +420,8 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
             yield no results.
         :raises ValueError:
             If input list lengths differ, ``n_jobs`` or ``chunk_size`` is less
-            than one, or ``max_radius`` is negative, NaN, or infinite.
+            than one, ``max_radius`` is negative, NaN, or infinite, or
+            ``n_points`` is unsupported.
         """
 
         results: list[Dataset[along_track_fields] | None] = [None] * len(latitudes)
@@ -419,6 +432,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
             dates=dates,
             time_window=time_window,
             missions=missions,
+            n_points=n_points,
             max_radius=max_radius,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
@@ -435,6 +449,7 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
@@ -444,7 +459,11 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
         :param max_radius:
             Inclusive WGS84 distance cap in meters; must be finite and
             non-negative. ``None`` (default) leaves distance unbounded.
+        :param n_points: Maximum neighbors per center; currently only ``3``.
+        :raises ValueError: If ``n_points`` is unsupported.
         """
+        if n_points != 3:
+            raise ValueError("PostgreSQL backend currently supports only n_points=3")
         query_spec, params_batch, basin_ids = self._build_basin_query_batch(
             latitudes=latitudes,
             longitudes=longitudes,
@@ -569,6 +588,16 @@ class AlongTrack:
         return fields.copy()
 
     @staticmethod
+    def _guard_n_points(n_points: int) -> None:
+        """Reject invalid nearest-neighbor counts before invoking a backend.
+
+        :param n_points: Requested maximum neighbors per center.
+        :raises ValueError: If the count is not a positive integer.
+        """
+        if isinstance(n_points, bool) or not isinstance(n_points, int) or n_points < 1:
+            raise ValueError("n_points must be a positive integer")
+
+    @staticmethod
     def _guard_batch(
         latitudes: list[float],
         longitudes: list[float],
@@ -645,9 +674,15 @@ class AlongTrack:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
-        """Return up to three nearest eligible observations."""
+        """Return up to ``n_points`` nearest eligible observations.
+
+        :param n_points: Maximum neighbors; defaults to the currently supported 3.
+        :raises ValueError: If the count is invalid or unsupported by the backend.
+        """
+        self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
         return self.backend.geographic_nearest_neighbors(
             fields,
@@ -656,6 +691,7 @@ class AlongTrack:
             date,
             time_window,
             missions,
+            n_points=n_points,
             max_radius=max_radius,
         )
 
@@ -668,11 +704,17 @@ class AlongTrack:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        """Return up to three neighbors per center, in input order."""
+        """Return up to ``n_points`` neighbors per center, in input order.
+
+        :param n_points: Maximum neighbors per center; currently only 3.
+        :raises ValueError: If the count is invalid or unsupported by the backend.
+        """
+        self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_nearest_neighbors_batch(
@@ -682,6 +724,7 @@ class AlongTrack:
             dates,
             time_window,
             missions,
+            n_points=n_points,
             max_radius=max_radius,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
@@ -724,11 +767,17 @@ class AlongTrack:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream nearest-neighbor results through the selected backend."""
+        """Stream nearest-neighbor results through the selected backend.
+
+        :param n_points: Maximum neighbors per center; currently only 3.
+        :raises ValueError: If the count is invalid or unsupported by the backend.
+        """
+        self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_nearest_neighbors_stream(
@@ -738,6 +787,7 @@ class AlongTrack:
             dates,
             time_window,
             missions,
+            n_points=n_points,
             max_radius=max_radius,
             n_jobs=n_jobs,
             chunk_size=chunk_size,

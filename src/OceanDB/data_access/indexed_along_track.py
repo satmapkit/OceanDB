@@ -476,6 +476,7 @@ class IndexedAlongTrackBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
@@ -495,12 +496,15 @@ class IndexedAlongTrackBackend:
         :param missions: ``None`` selects all missions; ``[]`` selects none.
         :param max_radius: Inclusive finite, nonnegative WGS84 cap in meters,
             or ``None`` for unbounded nearest selection.
+        :param n_points: Maximum neighbors per center; currently only ``3``.
         :param n_jobs: Maximum query threads, default four.
         :param chunk_size: Outstanding centers per worker, default sixteen.
         :returns: One indexed Dataset or ``None`` per center, in completion order.
-        :raises ValueError: On iteration, for invalid inputs.
+        :raises ValueError: If ``n_points`` is unsupported.
         :raises RuntimeError: If another stream is active or sources have changed.
         """
+        if n_points != 3:
+            raise ValueError("indexed backend currently supports only n_points=3")
         return self._stream(
             fields,
             latitudes,
@@ -567,9 +571,14 @@ class IndexedAlongTrackBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
-        """Return at most three nearest eligible observations."""
+        """Return at most three nearest eligible observations.
+
+        :param n_points: Maximum neighbors; currently only ``3``.
+        :raises ValueError: If ``n_points`` is unsupported.
+        """
         return next(
             self.geographic_nearest_neighbors_batch(
                 fields,
@@ -578,6 +587,7 @@ class IndexedAlongTrackBackend:
                 [date],
                 time_window,
                 missions,
+                n_points=n_points,
                 max_radius=max_radius,
             )
         )
@@ -591,11 +601,18 @@ class IndexedAlongTrackBackend:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
         *,
+        n_points: int = 3,
         max_radius: float | None = None,
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        """Yield three-nearest results serially in input order."""
+        """Yield three-nearest results serially in input order.
+
+        :param n_points: Maximum neighbors per center; currently only ``3``.
+        :raises ValueError: If ``n_points`` or ``n_jobs`` is unsupported.
+        """
+        if n_points != 3:
+            raise ValueError("indexed backend currently supports only n_points=3")
         if n_jobs != 1:
             raise ValueError("indexed batches require n_jobs=1")
         return self._batch(
