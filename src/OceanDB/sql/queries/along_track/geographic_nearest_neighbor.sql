@@ -20,4 +20,4 @@ WHERE date_time BETWEEN %(central_date_time)s - %(time_delta)s::interval
       )
   )
 ORDER BY distance, atk.date_time, atk.latitude, atk.longitude
-LIMIT 3;
+LIMIT %(n_points)s;

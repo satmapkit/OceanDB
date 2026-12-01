@@ -26,6 +26,7 @@ WINDOW = timedelta(hours=2)
 
 class _RadiusOptions(TypedDict, total=False):
     max_radius: float | None
+    n_points: int
 
 
 class _BasinMask:
@@ -163,6 +164,7 @@ def test_nearest_radius_is_optional_keyword_only(
 
 @pytest.mark.parametrize("surface", ["scalar", "batch", "stream"])
 @pytest.mark.parametrize("missions", [None, ["j2"]])
+@pytest.mark.parametrize("n_points", [None, 1, 5], ids=["default-three", "one", "five"])
 @pytest.mark.parametrize(
     "radius_options",
     [{}, {"max_radius": None}, {"max_radius": 0.0}, {"max_radius": 111_000.0}],
@@ -172,17 +174,23 @@ def test_nearest_radius_reaches_execute_boundary(
     captured_query: tuple[AlongTrack, list[_Execution]],
     surface: Surface,
     missions: list[Mission] | None,
+    n_points: int | None,
     radius_options: _RadiusOptions,
 ) -> None:
     query, executions = captured_query
+    if n_points is not None:
+        radius_options = {**radius_options, "n_points": n_points}
     count = 1 if surface == "scalar" else 3
     assert _nearest_results(query, surface, radius_options, missions) == [None] * count
     assert len(executions) == 1
     execution = executions[0]
+    compiled = execution.query_spec.sql_projection_compiler(["track"]).as_string()
+    assert re.search(r"\bLIMIT\s+%\(n_points\)s", compiled, re.IGNORECASE)
     assert execution.query_spec.mandatory_fields == ["distance"]
     assert len(execution.params) == count
     for index, params in enumerate(execution.params):
         assert params["max_radius"] == radius_options.get("max_radius")
+        assert params["n_points"] == (3 if n_points is None else n_points)
         assert params["latitude"] == float(index)
         assert params["longitude"] == float(index + 3)
         assert params["central_date_time"] == DATE

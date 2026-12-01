@@ -48,7 +48,7 @@ POINTS: tuple[tuple[float, float, Mission, datetime, int], ...] = (
     (0.0, 0.01, "j2", DATE + timedelta(days=3), 1),
     (0.0, 0.02, "j2", DATE, 2),
 )
-SOURCE_ROWS: list[dict[schema.along_track_columns, str | int | float | datetime]] = [
+SOURCE_ROWS: list[dict[str, str | int | float | datetime]] = [
     {
         "file_name": f"wgs84-{index}.nc",
         "mission": mission,
@@ -140,11 +140,15 @@ def _assert_rows(
 
 
 @pytest.mark.parametrize("missions", [None, ["j2"]])
+@pytest.mark.parametrize("n_points", [1, 3, 5, 10])
 def test_nearest_ranks_all_eligible_rows_by_wgs84(
     along_track: AlongTrack,
     missions: list[Mission] | None,
+    n_points: int,
 ) -> None:
     # Spherical top three would exclude north (row 0) for the three east rows.
+    indices = [0, 1, 2, 3, 5, 4] if missions is None else [0, 1, 2, 3, 4]
+    indices = indices[:n_points]
     scalar = along_track.geographic_nearest_neighbors(
         fields=list(schema.along_track_schema),
         latitude=0.0,
@@ -152,8 +156,9 @@ def test_nearest_ranks_all_eligible_rows_by_wgs84(
         date=DATE,
         time_window=timedelta(days=1),
         missions=missions,
+        n_points=n_points,
     )
-    _assert_rows(scalar, [0, 1, 2], ordered=True)
+    _assert_rows(scalar, indices, ordered=True)
     batch = list(
         along_track.geographic_nearest_neighbors_batch(
             fields=list(schema.along_track_schema),
@@ -162,12 +167,28 @@ def test_nearest_ranks_all_eligible_rows_by_wgs84(
             dates=[DATE, DATE],
             time_window=timedelta(days=1),
             missions=missions,
+            n_points=n_points,
             chunk_size=1,
         )
     )
     assert len(batch) == 2
     for result in batch:
-        _assert_rows(result, [0, 1, 2], ordered=True)
+        _assert_rows(result, indices, ordered=True)
+    stream = list(
+        along_track.geographic_nearest_neighbors_stream(
+            fields=list(schema.along_track_schema),
+            latitudes=[0.0, 0.0],
+            longitudes=[0.0, 0.0],
+            dates=[DATE, DATE],
+            time_window=timedelta(days=1),
+            missions=missions,
+            n_points=n_points,
+            chunk_size=1,
+        )
+    )
+    assert sorted(index for index, _ in stream) == [0, 1]
+    for _, result in stream:
+        _assert_rows(result, indices, ordered=True)
 
 
 @pytest.mark.parametrize("missions", [None, ["j2"]])
@@ -490,6 +511,7 @@ def _nearest_radius_results(
     date: datetime,
     missions: list[Mission] | None,
     max_radius: float,
+    n_points: int = 3,
 ) -> list[Dataset[schema.along_track_fields] | None]:
     scalar = along_track.geographic_nearest_neighbors(
         fields=["track"],
@@ -499,6 +521,7 @@ def _nearest_radius_results(
         time_window=timedelta(hours=1),
         missions=missions,
         max_radius=max_radius,
+        n_points=n_points,
     )
     batch = list(
         along_track.geographic_nearest_neighbors_batch(
@@ -509,6 +532,7 @@ def _nearest_radius_results(
             time_window=timedelta(hours=1),
             missions=missions,
             max_radius=max_radius,
+            n_points=n_points,
         )
     )
     assert len(batch) == 1
@@ -516,9 +540,11 @@ def _nearest_radius_results(
 
 
 @pytest.mark.parametrize("missions", [None, ["j2"]])
+@pytest.mark.parametrize("n_points", [1, 3, 5, 10])
 def test_nearest_radius_membership_and_inclusive_boundary(
     nearest_radius_along_track: AlongTrack,
     missions: list[Mission] | None,
+    n_points: int,
 ) -> None:
     # The exact boundary is a frozen GeographicLib oracle, not a PostGIS result.
     # Use a full millimeter on either side rather than platform-sensitive ULPs.
@@ -533,8 +559,9 @@ def test_nearest_radius_membership_and_inclusive_boundary(
         (boundary + 0.001, [0]),
     )
     for max_radius, indices in cases:
+        indices = indices[:n_points]
         for result in _nearest_radius_results(
-            nearest_radius_along_track, RADIUS_DATE, missions, max_radius
+            nearest_radius_along_track, RADIUS_DATE, missions, max_radius, n_points
         ):
             if not indices:
                 assert result is None

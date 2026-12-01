@@ -1,4 +1,4 @@
-"""First-stage nearest-neighbor count validation and delegation."""
+"""Nearest-neighbor count validation and delegation."""
 
 from datetime import datetime
 from typing import Literal, TypedDict
@@ -98,6 +98,18 @@ def test_facade_forwards_count_and_defaults_to_three(
     assert sum(stub.call_count for stub in (scalar, batch, stream)) == 1
 
 
+@pytest.mark.parametrize("shape", ["batch", "stream"])
+@pytest.mark.parametrize("n_points", [1, 5])
+def test_postgresql_empty_queries_accept_count(shape: Shape, n_points: int) -> None:
+    """Accept supported counts without initializing database resources.
+
+    :param shape: Batch or streaming query shape.
+    :param n_points: Requested positive neighbor count.
+    """
+    backend = object.__new__(PostgreSQLAlongTrackBackend)
+    assert _query(backend, shape, n_points, empty=True) == []
+
+
 @pytest.mark.parametrize(
     "shape,empty",
     [
@@ -135,13 +147,6 @@ def test_facade_rejects_invalid_count_before_backend(
 
 
 @pytest.mark.parametrize(
-    "backend_type,label",
-    [
-        (PostgreSQLAlongTrackBackend, "PostgreSQL"),
-        (IndexedAlongTrackBackend, "indexed"),
-    ],
-)
-@pytest.mark.parametrize(
     "shape,empty",
     [
         ("scalar", False),
@@ -152,24 +157,20 @@ def test_facade_rejects_invalid_count_before_backend(
     ],
 )
 @pytest.mark.parametrize("n_points", [1, 2, 4, 10])
-def test_direct_backends_reject_unsupported_count_before_resources(
-    backend_type: type[PostgreSQLAlongTrackBackend] | type[IndexedAlongTrackBackend],
-    label: str,
+def test_indexed_backend_rejects_unsupported_count_before_resources(
     shape: Shape,
     empty: bool,
     n_points: int,
 ) -> None:
-    """Reject unsupported counts on uninitialized, resource-free backends.
+    """Reject unsupported counts on the uninitialized indexed backend.
 
-    :param backend_type: Concrete backend class.
-    :param label: Backend name in the error message.
     :param shape: Query shape under test.
     :param empty: Whether center lists are empty.
-    :param n_points: Positive count not yet supported by either backend.
+    :param n_points: Positive count not yet supported by the indexed backend.
     """
-    backend = object.__new__(backend_type)
+    backend = object.__new__(IndexedAlongTrackBackend)
     with pytest.raises(
         ValueError,
-        match=f"^{label} backend currently supports only n_points=3$",
+        match="^indexed backend currently supports only n_points=3$",
     ):
         _query(backend, shape, n_points, empty=empty)
