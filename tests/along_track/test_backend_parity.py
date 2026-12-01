@@ -81,9 +81,11 @@ def _assert_parity(
                 np.testing.assert_array_equal(left, right, err_msg=message)
 
 
-@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize(
+    "nearest,n_points", [(False, 3), (True, 1), (True, 3), (True, 5)]
+)
 def test_scalar_backend_parity(
-    db_with_alongtrack_data: AlongTrackETL, nearest: bool
+    db_with_alongtrack_data: AlongTrackETL, nearest: bool, n_points: int
 ) -> None:
     postgres = AlongTrack(config=db_with_alongtrack_data.config)
     indexed = AlongTrack(
@@ -103,7 +105,13 @@ def test_scalar_backend_parity(
         for label, reader in (("postgres", postgres), ("indexed", indexed)):
             if nearest:
                 result = reader.geographic_nearest_neighbors(
-                    FIELDS, latitude, longitude, DATE, WINDOW, max_radius=radius
+                    FIELDS,
+                    latitude,
+                    longitude,
+                    DATE,
+                    WINDOW,
+                    max_radius=radius,
+                    n_points=n_points,
                 )
             else:
                 result = reader.geographic_point_in_r_dt(
@@ -113,7 +121,7 @@ def test_scalar_backend_parity(
             assert result is not None, message
             assert result.row_count > 0, message
             if nearest:
-                assert result.row_count == 3, message
+                assert result.row_count == n_points, message
             if case in ("dateline", "seam"):
                 # Stored longitudes require wrapped membership at these centers.
                 assert np.any(np.abs(result["longitude"] - longitude) > 180), message
@@ -132,9 +140,11 @@ def test_scalar_backend_parity(
             )
 
 
-@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize(
+    "nearest,n_points", [(False, 3), (True, 1), (True, 3), (True, 5)]
+)
 def test_exact_observation_backend_parity(
-    db_with_alongtrack_data: AlongTrackETL, nearest: bool
+    db_with_alongtrack_data: AlongTrackETL, nearest: bool, n_points: int
 ) -> None:
     postgres = AlongTrack(config=db_with_alongtrack_data.config)
     indexed = AlongTrack(
@@ -153,7 +163,13 @@ def test_exact_observation_backend_parity(
     for label, reader in (("postgres", postgres), ("indexed", indexed)):
         if nearest:
             result = reader.geographic_nearest_neighbors(
-                FIELDS, -38.473607, 54.369872, date, timedelta(0), max_radius=0
+                FIELDS,
+                -38.473607,
+                54.369872,
+                date,
+                timedelta(0),
+                max_radius=0,
+                n_points=n_points,
             )
         else:
             result = reader.geographic_point_in_r_dt(
@@ -169,9 +185,11 @@ def test_exact_observation_backend_parity(
     _assert_parity(results[0], results[1], nearest=nearest, case="exact-observation")
 
 
-@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize(
+    "nearest,n_points", [(False, 3), (True, 1), (True, 3), (True, 5)]
+)
 def test_batch_backend_parity(
-    db_with_alongtrack_data: AlongTrackETL, nearest: bool
+    db_with_alongtrack_data: AlongTrackETL, nearest: bool, n_points: int
 ) -> None:
     postgres = AlongTrack(config=db_with_alongtrack_data.config)
     indexed = AlongTrack(
@@ -188,6 +206,7 @@ def test_batch_backend_parity(
                 dates,
                 WINDOW,
                 max_radius=500_000,
+                n_points=n_points,
                 chunk_size=1,
             )
         else:
@@ -207,6 +226,27 @@ def test_batch_backend_parity(
         assert items[2] is not None and items[2].row_count > 0, label
         assert np.all(items[0]["latitude"] < 0), label
         assert np.all(items[2]["latitude"] > 0), label
+        if nearest:
+            streamed = dict(
+                reader.geographic_nearest_neighbors_stream(
+                    FIELDS,
+                    [-39.1, -39.1, 59.128138],
+                    [54.7, 54.7, 297.24106],
+                    dates,
+                    WINDOW,
+                    max_radius=500_000,
+                    n_points=n_points,
+                    chunk_size=1,
+                )
+            )
+            assert set(streamed) == {0, 1, 2}, label
+            for index, item in enumerate(items):
+                _assert_parity(
+                    item,
+                    streamed[index],
+                    nearest=True,
+                    case=f"{label}/batch-stream/{index}",
+                )
         results.append(items)
     for index, (postgres_item, indexed_item) in enumerate(
         zip(results[0], results[1], strict=True)

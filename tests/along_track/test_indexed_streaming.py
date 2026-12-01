@@ -223,13 +223,23 @@ def test_default_four_workers_overlap_and_publish_before_first_center_finishes(
         radius: float | None,
         *,
         nearest: bool,
+        n_points: int = 3,
     ) -> Dataset[along_track_fields] | None:
         with thread_lock:
             threads.add(current_thread().ident)
         ready.wait()
         if date == DATES[0]:
             assert release_first.wait(10)
-        return query(window, fields, latitude, longitude, date, radius, nearest=nearest)
+        return query(
+            window,
+            fields,
+            latitude,
+            longitude,
+            date,
+            radius,
+            nearest=nearest,
+            n_points=n_points,
+        )
 
     monkeypatch.setattr(backend, "_query", synchronized_query)
     if nearest:
@@ -350,12 +360,22 @@ def test_close_cancels_queued_queries_and_waits_for_running_query(
         radius: float | None,
         *,
         nearest: bool,
+        n_points: int = 3,
     ) -> Dataset[along_track_fields] | None:
         executed.append(date)
         if date != DATES[0]:
             running.set()
             assert release.wait(10)
-        return query(window, fields, latitude, longitude, date, radius, nearest=nearest)
+        return query(
+            window,
+            fields,
+            latitude,
+            longitude,
+            date,
+            radius,
+            nearest=nearest,
+            n_points=n_points,
+        )
 
     def observe_cancel(future: Future[object]) -> bool:
         result = cancel(future)

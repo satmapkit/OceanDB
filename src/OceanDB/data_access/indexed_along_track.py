@@ -159,31 +159,35 @@ class IndexedAlongTrackBackend:
         latitude: float,
         longitude: float,
         max_radius: float | None,
+        n_points: int,
     ) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
-        """Expand complete inner caps until three eligible rows are enclosed.
+        """Expand complete inner caps until the requested rows are enclosed.
 
         :param window: Stable prepared observations for this query.
         :param latitude: Query-center latitude.
         :param longitude: Query-center longitude.
         :param max_radius: Inclusive cap, or ``None`` for global nearest.
-        :returns: At most three rows in the contract's deterministic order.
+        :param n_points: Positive maximum neighbor count.
+        :returns: At most ``n_points`` rows in the contract's deterministic order.
         """
         limit = MAX_WGS84_DISTANCE_M if max_radius is None else max_radius
         search = min(limit, 150_000.0)
         while True:
             rows, distances = self._select(window, latitude, longitude, search)
             if search >= limit or (
-                len(rows) >= 3 and np.count_nonzero(distances < search - 1e-5) >= 3
+                len(rows) >= n_points
+                and np.count_nonzero(distances < search - 1e-5) >= n_points
             ):
                 break
             search = min(limit, search * 2)
         if not len(rows):
             return rows, distances
         active = window.rows
-        top = np.argpartition(distances, min(3, len(rows)) - 1)[:3]
-        decisive = np.any(
-            np.abs(distances[:, None] - distances[top][None, :]) <= _DECISION_MARGIN_M,
-            axis=1,
+        count = min(n_points, len(rows))
+        cutoff = np.partition(distances, count - 1)[count - 1]
+        # Refine selected rows and cutoff ties without a candidates-by-count array.
+        decisive = (distances <= cutoff) | (
+            np.abs(distances - cutoff) <= _DECISION_MARGIN_M
         )
         if decisive.any():
             distances[decisive] = exact_wgs84_distance_m(
@@ -199,7 +203,7 @@ class IndexedAlongTrackBackend:
                 active["time_us"][rows],
                 distances,
             )
-        )[:3]
+        )[:n_points]
         return rows[order], distances[order]
 
     def _materialize(
@@ -265,6 +269,7 @@ class IndexedAlongTrackBackend:
         radius: float | None,
         *,
         nearest: bool,
+        n_points: int = 3,
     ) -> Dataset[along_track_fields] | None:
         """Select and project one center against its captured window.
 
@@ -274,11 +279,12 @@ class IndexedAlongTrackBackend:
         :param longitude: Query-center longitude.
         :param date: Center datetime for signed temporal offsets.
         :param radius: Inclusive radius or optional nearest cap.
-        :param nearest: Select three nearest rows instead of radius membership.
+        :param nearest: Select nearest rows instead of radius membership.
+        :param n_points: Positive maximum neighbor count for nearest selection.
         :returns: Projected observations, or ``None`` when no rows match.
         """
         rows, distances = (
-            self._nearest(window, latitude, longitude, radius)
+            self._nearest(window, latitude, longitude, radius, n_points)
             if nearest
             else self._select(
                 window, latitude, longitude, 500_000.0 if radius is None else radius
@@ -297,6 +303,7 @@ class IndexedAlongTrackBackend:
         missions: list[Mission] | None,
         *,
         nearest: bool,
+        n_points: int = 3,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Execute scalar centers over reusable prepared windows serially.
 
@@ -307,7 +314,8 @@ class IndexedAlongTrackBackend:
         :param radius: Inclusive radius or nearest cap.
         :param time_window: Temporal half-width.
         :param missions: Literal mission filter, or ``None`` for all.
-        :param nearest: Select three nearest rows instead of all inside radius.
+        :param nearest: Select nearest rows instead of all inside radius.
+        :param n_points: Positive maximum neighbor count for nearest selection.
         :returns: One result per center in input order.
         """
         self._index.require_idle()
@@ -320,6 +328,7 @@ class IndexedAlongTrackBackend:
                 date,
                 radius,
                 nearest=nearest,
+                n_points=n_points,
             )
 
     def _stream(
@@ -333,6 +342,7 @@ class IndexedAlongTrackBackend:
         missions: list[Mission] | None,
         *,
         nearest: bool,
+        n_points: int = 3,
         n_jobs: int,
         chunk_size: int,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
@@ -345,7 +355,8 @@ class IndexedAlongTrackBackend:
         :param radius: Radius or optional nearest cap.
         :param time_window: Inclusive temporal half-width.
         :param missions: Literal mission filter, or ``None`` for all.
-        :param nearest: Select three nearest rows rather than radius membership.
+        :param nearest: Select nearest rows rather than radius membership.
+        :param n_points: Positive maximum neighbor count for nearest selection.
         :param n_jobs: Maximum concurrent query workers.
         :param chunk_size: Maximum outstanding centers per worker.
         :returns: Indexed results in completion order.
@@ -391,6 +402,7 @@ class IndexedAlongTrackBackend:
                                 date,
                                 radius,
                                 nearest=nearest,
+                                n_points=n_points,
                             )
                             del window
                             future.add_done_callback(partial(publish, index))
@@ -481,7 +493,7 @@ class IndexedAlongTrackBackend:
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream up to three nearest observations for each center concurrently.
+        """Stream up to ``n_points`` nearest observations per center concurrently.
 
         Uses the buffering, ownership, and closure rules of
         :meth:`geographic_point_in_r_dt_stream`. Rows retain deterministic
@@ -496,15 +508,12 @@ class IndexedAlongTrackBackend:
         :param missions: ``None`` selects all missions; ``[]`` selects none.
         :param max_radius: Inclusive finite, nonnegative WGS84 cap in meters,
             or ``None`` for unbounded nearest selection.
-        :param n_points: Maximum neighbors per center; currently only ``3``.
+        :param n_points: Positive maximum neighbors per center; defaults to ``3``.
         :param n_jobs: Maximum query threads, default four.
         :param chunk_size: Outstanding centers per worker, default sixteen.
         :returns: One indexed Dataset or ``None`` per center, in completion order.
-        :raises ValueError: If ``n_points`` is unsupported.
         :raises RuntimeError: If another stream is active or sources have changed.
         """
-        if n_points != 3:
-            raise ValueError("indexed backend currently supports only n_points=3")
         return self._stream(
             fields,
             latitudes,
@@ -514,6 +523,7 @@ class IndexedAlongTrackBackend:
             time_window,
             missions,
             nearest=True,
+            n_points=n_points,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
         )
@@ -574,10 +584,9 @@ class IndexedAlongTrackBackend:
         n_points: int = 3,
         max_radius: float | None = None,
     ) -> Dataset[along_track_fields] | None:
-        """Return at most three nearest eligible observations.
+        """Return at most ``n_points`` nearest eligible observations.
 
-        :param n_points: Maximum neighbors; currently only ``3``.
-        :raises ValueError: If ``n_points`` is unsupported.
+        :param n_points: Positive maximum neighbors; defaults to ``3``.
         """
         return next(
             self.geographic_nearest_neighbors_batch(
@@ -606,13 +615,11 @@ class IndexedAlongTrackBackend:
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        """Yield three-nearest results serially in input order.
+        """Yield up to ``n_points`` nearest results per center in input order.
 
-        :param n_points: Maximum neighbors per center; currently only ``3``.
-        :raises ValueError: If ``n_points`` or ``n_jobs`` is unsupported.
+        :param n_points: Positive maximum neighbors per center; defaults to ``3``.
+        :raises ValueError: If ``n_jobs`` is unsupported.
         """
-        if n_points != 3:
-            raise ValueError("indexed backend currently supports only n_points=3")
         if n_jobs != 1:
             raise ValueError("indexed batches require n_jobs=1")
         return self._batch(
@@ -624,4 +631,5 @@ class IndexedAlongTrackBackend:
             time_window,
             missions,
             nearest=True,
+            n_points=n_points,
         )

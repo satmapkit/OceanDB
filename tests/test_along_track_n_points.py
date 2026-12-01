@@ -1,17 +1,21 @@
 """Nearest-neighbor count validation and delegation."""
 
 from datetime import datetime
+from pathlib import Path
+from shutil import copyfile
 from typing import Literal, TypedDict
 from unittest.mock import Mock
 
 import pytest
 
+from OceanDB.config import Config
 from OceanDB.data_access.along_track import (
     AlongTrack,
     AlongTrackBackend,
     PostgreSQLAlongTrackBackend,
 )
 from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
+from tests.data.along_track_reference.generate import SOURCE_NAME
 
 pytestmark = pytest.mark.unit
 
@@ -146,31 +150,29 @@ def test_facade_rejects_invalid_count_before_backend(
     forbidden.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "shape,empty",
-    [
-        ("scalar", False),
-        ("batch", False),
-        ("batch", True),
-        ("stream", False),
-        ("stream", True),
-    ],
-)
-@pytest.mark.parametrize("n_points", [1, 2, 4, 10])
-def test_indexed_backend_rejects_unsupported_count_before_resources(
+@pytest.mark.parametrize("shape", ["batch", "stream"])
+@pytest.mark.parametrize("n_points", [1, 3, 5, 20])
+def test_indexed_empty_queries_accept_count(
+    tmp_path: Path,
     shape: Shape,
-    empty: bool,
     n_points: int,
 ) -> None:
-    """Reject unsupported counts on the uninitialized indexed backend.
+    """Accept positive counts on an initialized indexed backend with no centers.
 
-    :param shape: Query shape under test.
-    :param empty: Whether center lists are empty.
-    :param n_points: Positive count not yet supported by the indexed backend.
+    :param tmp_path: Isolated source and cache directory parent.
+    :param shape: Batch or streaming query shape.
+    :param n_points: Requested positive neighbor count.
     """
-    backend = object.__new__(IndexedAlongTrackBackend)
-    with pytest.raises(
-        ValueError,
-        match="^indexed backend currently supports only n_points=3$",
-    ):
-        _query(backend, shape, n_points, empty=empty)
+    product = tmp_path / "product"
+    product.mkdir()
+    copyfile(
+        Path(__file__).parent / "data" / "along_track_reference" / SOURCE_NAME,
+        product / SOURCE_NAME,
+    )
+    backend = IndexedAlongTrackBackend(
+        Config.model_construct(
+            along_track_data_directory=str(product),
+            along_track_cache_directory=str(tmp_path / "cache"),
+        )
+    )
+    assert _query(backend, shape, n_points, empty=True) == []

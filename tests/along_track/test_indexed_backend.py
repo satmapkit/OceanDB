@@ -1803,12 +1803,15 @@ def test_duplicate_scientific_keys_in_two_sources_fail(
         )
 
 
+@pytest.mark.parametrize("n_points", [1, 3])
 def test_nearest_exact_ties_use_date_not_source_order(
     source_layout: tuple[Path, Path, Path],
+    n_points: int,
 ) -> None:
-    """The three-row cutoff uses chronological ties after spatial reordering.
+    """The requested cutoff uses chronological ties after spatial reordering.
 
     :param source_layout: Temporary product root, cache directory, and source.
+    :param n_points: Requested neighbor count at the tie.
     """
     product, cache, source = source_layout
     with nc.Dataset(source, "r+") as dataset:
@@ -1830,27 +1833,31 @@ def test_nearest_exact_ties_use_date_not_source_order(
         DATES[2],
         time_window=timedelta(seconds=10),
         max_radius=0,
+        n_points=n_points,
     )
-    assert isinstance(result, Dataset) and result.row_count == 3
+    assert isinstance(result, Dataset) and result.row_count == n_points
     np.testing.assert_array_equal(
-        result["date_time"], np.asarray(DATES[:3], dtype=object)
+        result["date_time"], np.asarray(DATES[:n_points], dtype=object)
     )
-    np.testing.assert_array_equal(result["distance"], [0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(result["distance"], [0.0] * n_points)
     np.testing.assert_allclose(
         result.get_unscaled("sla_filtered"),
-        [np.nan, np.nan, 199],
+        [np.nan, np.nan, 199][:n_points],
         rtol=0,
         atol=0,
         equal_nan=True,
     )
 
 
+@pytest.mark.parametrize("n_points", [1, 3])
 def test_nearest_coordinate_ties_use_latitude_then_stored_longitude(
     source_layout: tuple[Path, Path, Path],
+    n_points: int,
 ) -> None:
-    """Four equal-distance points compete for three deterministic slots.
+    """Four equal-distance points compete for the requested deterministic slots.
 
     :param source_layout: Temporary product root, cache directory, and source.
+    :param n_points: Requested neighbor count at the tie.
     """
     product, cache, source = source_layout
     with nc.Dataset(source, "r+") as dataset:
@@ -1874,14 +1881,17 @@ def test_nearest_coordinate_ties_use_latitude_then_stored_longitude(
         180.0,
         DATES[0],
         time_window=timedelta(0),
+        n_points=n_points,
     )
-    assert isinstance(result, Dataset) and result.row_count == 3
-    np.testing.assert_array_equal(result["latitude"], [-0.5, -0.5, 0.5])
-    np.testing.assert_array_equal(result["longitude"], [179.5, 180.5, 179.5])
+    assert isinstance(result, Dataset) and result.row_count == n_points
+    np.testing.assert_array_equal(result["latitude"], [-0.5, -0.5, 0.5][:n_points])
+    np.testing.assert_array_equal(result["longitude"], [179.5, 180.5, 179.5][:n_points])
     np.testing.assert_array_equal(
-        result["date_time"], np.asarray([DATES[0]] * 3, dtype=object)
+        result["date_time"], np.asarray([DATES[0]] * n_points, dtype=object)
     )
-    np.testing.assert_array_equal(result["distance"], [result["distance"][0]] * 3)
+    np.testing.assert_array_equal(
+        result["distance"], [result["distance"][0]] * n_points
+    )
 
 
 def test_dateline_high_latitude_and_grid_geometry_reuse(
@@ -2019,12 +2029,15 @@ def test_geographiclib_boundary_is_inclusive_not_vincenty_rounded(
         np.testing.assert_array_equal(result["distance"], [boundary])
 
 
+@pytest.mark.parametrize("n_points", [1, 3])
 def test_nearest_geodesic_tie_not_broken_by_vincenty_rounding(
     source_layout: tuple[Path, Path, Path],
+    n_points: int,
 ) -> None:
     """Equal WGS84 distances use date order even if Vincenty differs by 2 nm.
 
     :param source_layout: Temporary product root, cache directory, and source.
+    :param n_points: Requested neighbor count at the rounded-distance tie.
     """
     product, cache, source = source_layout
     with nc.Dataset(source, "r+") as dataset:
@@ -2047,13 +2060,15 @@ def test_nearest_geodesic_tie_not_broken_by_vincenty_rounding(
         DATES[0],
         max_radius=80_000,
         time_window=timedelta(seconds=2),
+        n_points=n_points,
     )
-    assert isinstance(result, Dataset) and result.row_count == 2
+    count = min(n_points, 2)
+    assert isinstance(result, Dataset) and result.row_count == count
     np.testing.assert_array_equal(
-        result["date_time"], np.asarray(DATES[:2], dtype=object)
+        result["date_time"], np.asarray(DATES[:count], dtype=object)
     )
-    np.testing.assert_array_equal(result["longitude"], [181.0, 179.0])
-    np.testing.assert_array_equal(result["distance"], [result["distance"][0]] * 2)
+    np.testing.assert_array_equal(result["longitude"], [181.0, 179.0][:count])
+    np.testing.assert_array_equal(result["distance"], [result["distance"][0]] * count)
 
 
 def test_cell_count_has_a_safe_bound(source_layout: tuple[Path, Path, Path]) -> None:
@@ -2278,12 +2293,18 @@ def _prepared_artifact_fingerprints(cache: Path) -> dict[str, tuple[int, int, st
     }
 
 
+@pytest.mark.parametrize("n_points", [1, 3, 5, 20])
+@pytest.mark.parametrize("max_radius", [None, 250_000.0, 700_000.0])
 def test_multifile_projection_preserves_provenance_after_cell_sort(
     source_layout: tuple[Path, Path, Path],
+    n_points: int,
+    max_radius: float | None,
 ) -> None:
     """Keep two missions aligned through cell sorting and the nearest cutoff.
 
     :param source_layout: Isolated product root, disk cache, and literal asset.
+    :param n_points: Requested neighbor count, possibly exceeding observations.
+    :param max_radius: Inclusive spatial cap, or unbounded nearest selection.
     """
     product, cache, source = source_layout
     second = _clone_shifted_reference_source(source)
@@ -2355,6 +2376,14 @@ def test_multifile_projection_preserves_provenance_after_cell_sort(
         missions=["j3", "j2"],
     )
     _assert_complete_projection(radius, (*first_rows, *second_rows), center)
+    expected = sorted(
+        (
+            row
+            for row in (*first_rows, *second_rows)
+            if max_radius is None or row.distance <= max_radius
+        ),
+        key=lambda row: (row.distance, row.date_time, row.latitude, row.longitude),
+    )[:n_points]
     nearest = client.geographic_nearest_neighbors(
         NEAREST_FIELDS,
         0.0,
@@ -2362,13 +2391,40 @@ def test_multifile_projection_preserves_provenance_after_cell_sort(
         center,
         time_window=timedelta(seconds=20),
         missions=["j2", "j3"],
-        max_radius=700_000,
+        max_radius=max_radius,
+        n_points=n_points,
     )
-    # Zero distance wins first; the two one-degree ties then use observation
-    # time. The nine remaining radius members must not leak past the cutoff.
-    _assert_complete_projection(
-        nearest, (second_rows[1], first_rows[1], first_rows[3]), center, ordered=True
+    _assert_complete_projection(nearest, expected, center, ordered=True)
+    batch = list(
+        client.geographic_nearest_neighbors_batch(
+            NEAREST_FIELDS,
+            [0.0],
+            [180.0],
+            [center],
+            time_window=timedelta(seconds=20),
+            missions=["j2", "j3"],
+            max_radius=max_radius,
+            n_points=n_points,
+        )
     )
+    assert len(batch) == 1
+    _assert_complete_projection(batch[0], expected, center, ordered=True)
+    stream = list(
+        client.geographic_nearest_neighbors_stream(
+            NEAREST_FIELDS,
+            [0.0, 0.0],
+            [180.0, 180.0],
+            [center, center],
+            time_window=timedelta(seconds=20),
+            missions=["j2", "j3"],
+            max_radius=max_radius,
+            n_points=n_points,
+            n_jobs=2,
+        )
+    )
+    assert sorted(index for index, _ in stream) == [0, 1]
+    for _, result in stream:
+        _assert_complete_projection(result, expected, center, ordered=True)
 
 
 def test_refresh_visibility_geometry_and_cumulative_counters(
