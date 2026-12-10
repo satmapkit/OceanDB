@@ -524,12 +524,28 @@ class PostgreSQLAlongTrackBackend(BaseReadQuery):
 
 
 class AlongTrack:
-    """Select a backend for scalar, batch, and streaming AlongTrack queries.
+    """Query along-track observations through a selectable backend.
 
-    :param config: PostgreSQL configuration when no backend is supplied.
-    :param backend: An implementation of :class:`AlongTrackBackend`. If omitted,
-        use the existing PostgreSQL implementation. The local indexed backend
-        is available from :mod:`OceanDB.data_access.indexed_along_track`.
+    Dates follow the UTC-naive convention and are forwarded unchanged. The
+    indexed backend rejects timezone-bearing dates; this facade does not
+    normalize them. Ordered batch generators are not necessarily lazy:
+    PostgreSQL buffers all results before yielding.
+
+    Common input validation occurs before delegation. Backend-specific errors
+    propagate; indexed queries can also raise ``RuntimeError`` for conflicting
+    active streams or source changes.
+
+    :param config:
+        Configuration for the default PostgreSQL backend only. If omitted,
+        that backend loads ``Config()`` using the existing ``.env`` configuration.
+    :param backend:
+        An :class:`AlongTrackBackend` implementation; defaults to PostgreSQL.
+        The local indexed backend is available from
+        :mod:`OceanDB.data_access.indexed_along_track`.
+    :raises ValueError:
+        If both ``config`` and ``backend`` are supplied.
+    :raises TypeError:
+        If the selected backend lacks either callable streaming query method.
     """
 
     def __init__(
@@ -558,10 +574,12 @@ class AlongTrack:
 
     @property
     def postgresql_backend(self) -> PostgreSQLAlongTrackBackend:
-        """Return PostgreSQL-only controls, or reject an injected backend.
+        """Expose database access and controls for a PostgreSQL backend.
 
-        :returns: The selected PostgreSQL implementation.
-        :raises AlongTrackCapabilityError: If another backend is selected.
+        :returns:
+            The selected :class:`PostgreSQLAlongTrackBackend` instance.
+        :raises AlongTrackCapabilityError:
+            If the selected backend is not PostgreSQL.
         """
         return self._postgresql("PostgreSQL database access")
 
@@ -626,7 +644,39 @@ class AlongTrack:
         time_window: timedelta = timedelta(days=10),
         missions: list[Mission] | None = None,
     ) -> Dataset[along_track_fields] | None:
-        """Return the backend's scalar radius-window result."""
+        """Return observations within an inclusive radius and time window.
+
+        Observations must pass the time, mission, and connected-basin filters.
+
+        :param fields:
+            Requested along-track fields. ``distance`` is included only when
+            requested, in WGS84 ellipsoidal meters. Requested ``delta_t`` is
+            signed seconds from ``date - observation.date_time``: positive for
+            earlier observations and negative for later ones.
+        :param latitude:
+            Query-center latitude in degrees.
+        :param longitude:
+            Query-center longitude in degrees.
+        :param date:
+            Temporal center using the UTC-naive convention.
+        :param radius:
+            Inclusive WGS84 ellipsoidal radius in meters; must be finite and
+            nonnegative, including zero. Defaults to ``500_000.0`` (500 km).
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :returns:
+            A :class:`Dataset <OceanDB.ocean_data.dataset.Dataset>` containing
+            the requested fields, with unspecified row order, or ``None`` if no
+            observations match.
+        :raises ValueError:
+            Before delegation, if fields are unknown, ``time_window`` is
+            negative, or ``radius`` is negative, NaN, or infinite.
+        """
         fields = self._guard_query_inputs(fields, radius, time_window)
         return self.backend.geographic_point_in_r_dt(
             fields, latitude, longitude, date, radius, time_window, missions
@@ -645,7 +695,49 @@ class AlongTrack:
         n_jobs: int = 1,
         chunk_size: int = 16,
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
-        """Return one radius-window result per center, in input order."""
+        """Return one radius-window result per center, in input order.
+
+        Equally sized coordinate and date lists are paired by index, not
+        expanded into a Cartesian grid. Each center uses
+        :meth:`geographic_point_in_r_dt` selection semantics.
+
+        :param fields:
+            Requested along-track fields. ``distance`` is included only when
+            requested, in WGS84 ellipsoidal meters. Requested ``delta_t`` is
+            signed seconds from ``date - observation.date_time``: positive for
+            earlier observations and negative for later ones.
+        :param latitudes:
+            Query-center latitudes in degrees.
+        :param longitudes:
+            Query-center longitudes in degrees, paired with latitudes by index.
+        :param dates:
+            UTC-naive temporal centers, paired with coordinates by index.
+        :param radius:
+            Inclusive WGS84 ellipsoidal radius in meters; must be finite and
+            nonnegative, including zero. Defaults to ``500_000.0`` (500 km).
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of each ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :param n_jobs:
+            PostgreSQL worker limit, at least one; defaults to ``1``.
+            Indexed batches require ``1``.
+        :param chunk_size:
+            Maximum centers per basin-homogeneous PostgreSQL chunk, at least
+            one; defaults to ``16``. Indexed batches ignore it after validation.
+        :returns:
+            A generator yielding one Dataset of requested fields or ``None``
+            per center in input order. Dataset row order is unspecified.
+            ``None`` means no matching observations; empty lists yield nothing.
+        :raises ValueError:
+            Before delegation, if fields are unknown, list lengths differ,
+            ``time_window`` is negative, ``radius`` is negative, NaN, or infinite,
+            or ``n_jobs`` or ``chunk_size`` is less than one. Indexed batches
+            also reject ``n_jobs`` other than ``1``.
+        """
         fields = self._guard_query_inputs(fields, radius, time_window)
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_batch(
@@ -674,8 +766,43 @@ class AlongTrack:
     ) -> Dataset[along_track_fields] | None:
         """Return up to ``n_points`` nearest eligible observations.
 
-        :param n_points: Maximum neighbors; defaults to 3.
-        :raises ValueError: If the count is invalid or unsupported by the backend.
+        Observations must pass the time, mission, connected-basin, and optional
+        radius filters. Rows are sorted by ascending WGS84 ellipsoidal distance,
+        then ``date_time``, ``latitude``, and stored ``longitude``. This ordering
+        also breaks ties at the neighbor-count cutoff.
+
+        :param fields:
+            Requested along-track fields. ``distance`` in meters is always
+            included, even if omitted here. Requested ``delta_t`` is signed
+            seconds from ``date - observation.date_time``: positive for earlier
+            observations and negative for later ones.
+        :param latitude:
+            Query-center latitude in degrees.
+        :param longitude:
+            Query-center longitude in degrees.
+        :param date:
+            Temporal center using the UTC-naive convention.
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :param n_points:
+            Maximum neighbors; a positive Python ``int``, not ``bool``.
+            Defaults to ``3``.
+        :param max_radius:
+            Inclusive WGS84 ellipsoidal distance cap in meters; must be finite
+            and nonnegative, including zero. ``None`` (default) is unbounded.
+        :returns:
+            A :class:`Dataset <OceanDB.ocean_data.dataset.Dataset>` with at most
+            ``n_points`` rows in the order above, including ``distance``, or
+            ``None`` if no observations are eligible.
+        :raises ValueError:
+            Before delegation, if fields are unknown, ``n_points`` is invalid,
+            ``time_window`` is negative, or ``max_radius`` is negative, NaN, or
+            infinite.
         """
         self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
@@ -706,8 +833,52 @@ class AlongTrack:
     ) -> Generator[Dataset[along_track_fields] | None, None, None]:
         """Return up to ``n_points`` neighbors per center, in input order.
 
-        :param n_points: Maximum neighbors per center; defaults to 3.
-        :raises ValueError: If the count is invalid or unsupported by the backend.
+        Equally sized coordinate and date lists are paired by index, not
+        expanded into a Cartesian grid. Each center uses
+        :meth:`geographic_nearest_neighbors` filtering, ranking, and cutoff
+        tie-breaking.
+
+        :param fields:
+            Requested along-track fields. WGS84 ellipsoidal ``distance`` in
+            meters is always included. Requested ``delta_t`` is signed seconds
+            from ``date - observation.date_time``: positive for earlier
+            observations and negative for later ones.
+        :param latitudes:
+            Query-center latitudes in degrees.
+        :param longitudes:
+            Query-center longitudes in degrees, paired with latitudes by index.
+        :param dates:
+            UTC-naive temporal centers, paired with coordinates by index.
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of each ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :param n_points:
+            Maximum neighbors per center; a positive Python ``int``, not
+            ``bool``. Defaults to ``3``.
+        :param max_radius:
+            Inclusive WGS84 ellipsoidal distance cap in meters; must be finite
+            and nonnegative, including zero. ``None`` (default) is unbounded.
+        :param n_jobs:
+            PostgreSQL worker limit, at least one; defaults to ``1``.
+            Indexed batches require ``1``.
+        :param chunk_size:
+            Maximum centers per basin-homogeneous PostgreSQL chunk, at least
+            one; defaults to ``16``. Indexed batches ignore it after validation.
+        :returns:
+            A generator yielding one Dataset or ``None`` per center in input
+            order. Each Dataset has at most ``n_points`` rows in nearest-neighbor
+            order and includes ``distance``. ``None`` means no eligible
+            observations; empty lists yield nothing.
+        :raises ValueError:
+            Before delegation, if fields are unknown, list lengths differ,
+            ``n_points`` is invalid, ``time_window`` is negative, ``max_radius``
+            is negative, NaN, or infinite, or ``n_jobs`` or ``chunk_size`` is
+            less than one. Indexed batches also reject ``n_jobs`` other than
+            ``1``.
         """
         self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
@@ -738,7 +909,52 @@ class AlongTrack:
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream radius-window results through the selected backend."""
+        """Stream radius-window results with input indices in completion order.
+
+        Equally sized coordinate and date lists are paired by index, not
+        expanded into a Cartesian grid. Each center uses
+        :meth:`geographic_point_in_r_dt` selection semantics. Close a partially
+        consumed generator to release backend resources.
+
+        :param fields:
+            Requested along-track fields. ``distance`` is included only when
+            requested, in WGS84 ellipsoidal meters. Requested ``delta_t`` is
+            signed seconds from ``date - observation.date_time``: positive for
+            earlier observations and negative for later ones.
+        :param latitudes:
+            Query-center latitudes in degrees.
+        :param longitudes:
+            Query-center longitudes in degrees, paired with latitudes by index.
+        :param dates:
+            UTC-naive temporal centers, paired with coordinates by index.
+        :param radius:
+            Inclusive WGS84 ellipsoidal radius in meters; must be finite and
+            nonnegative, including zero. Defaults to ``500_000.0`` (500 km).
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of each ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :param n_jobs:
+            PostgreSQL worker limit or indexed query-thread count, at least
+            one; defaults to ``4``.
+        :param chunk_size:
+            Maximum centers per basin-homogeneous PostgreSQL chunk, or
+            outstanding centers per indexed worker; at least one, defaults to
+            ``16``. Indexed streams bound the total outstanding centers,
+            including buffered results, by ``n_jobs * chunk_size``.
+        :returns:
+            A generator yielding ``(input_index, Dataset | None)`` once per
+            center in completion order, with zero-based input indices. Each
+            Dataset contains the requested fields with unspecified row order.
+            ``None`` means no matching observations; empty lists yield nothing.
+        :raises ValueError:
+            Before delegation, if fields are unknown, list lengths differ,
+            ``time_window`` is negative, ``radius`` is negative, NaN, or infinite,
+            or ``n_jobs`` or ``chunk_size`` is less than one.
+        """
         fields = self._guard_query_inputs(fields, radius, time_window)
         self._guard_batch(latitudes, longitudes, dates, n_jobs, chunk_size)
         return self.backend.geographic_point_in_r_dt_stream(
@@ -767,10 +983,57 @@ class AlongTrack:
         n_jobs: int = 4,
         chunk_size: int = 16,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Stream nearest-neighbor results through the selected backend.
+        """Stream nearest-neighbor results with indices in completion order.
 
-        :param n_points: Maximum neighbors per center; defaults to 3.
-        :raises ValueError: If the count is invalid or unsupported by the backend.
+        Equally sized coordinate and date lists are paired by index, not
+        expanded into a Cartesian grid. Each center uses
+        :meth:`geographic_nearest_neighbors` filtering, ranking, and cutoff
+        tie-breaking. Close a partially consumed generator to release backend
+        resources.
+
+        :param fields:
+            Requested along-track fields. WGS84 ellipsoidal ``distance`` in
+            meters is always included. Requested ``delta_t`` is signed seconds
+            from ``date - observation.date_time``: positive for earlier
+            observations and negative for later ones.
+        :param latitudes:
+            Query-center latitudes in degrees.
+        :param longitudes:
+            Query-center longitudes in degrees, paired with latitudes by index.
+        :param dates:
+            UTC-naive temporal centers, paired with coordinates by index.
+        :param time_window:
+            Nonnegative ``timedelta`` half-width; defaults to ten days.
+            Both endpoints of each ``[date - time_window, date + time_window]``
+            are included.
+        :param missions:
+            Canonical literal names from ``Mission``; ``None`` (default) selects
+            all missions, while ``[]`` selects none.
+        :param n_points:
+            Maximum neighbors per center; a positive Python ``int``, not
+            ``bool``. Defaults to ``3``.
+        :param max_radius:
+            Inclusive WGS84 ellipsoidal distance cap in meters; must be finite
+            and nonnegative, including zero. ``None`` (default) is unbounded.
+        :param n_jobs:
+            PostgreSQL worker limit or indexed query-thread count, at least
+            one; defaults to ``4``.
+        :param chunk_size:
+            Maximum centers per basin-homogeneous PostgreSQL chunk, or
+            outstanding centers per indexed worker; at least one, defaults to
+            ``16``. Indexed streams bound the total outstanding centers,
+            including buffered results, by ``n_jobs * chunk_size``.
+        :returns:
+            A generator yielding ``(input_index, Dataset | None)`` once per
+            center in completion order, with zero-based input indices. Each
+            Dataset has at most ``n_points`` rows in nearest-neighbor order and
+            includes ``distance``. ``None`` means no eligible observations;
+            empty lists yield nothing.
+        :raises ValueError:
+            Before delegation, if fields are unknown, list lengths differ,
+            ``n_points`` is invalid, ``time_window`` is negative, ``max_radius``
+            is negative, NaN, or infinite, or ``n_jobs`` or ``chunk_size`` is
+            less than one.
         """
         self._guard_n_points(n_points)
         fields = self._guard_query_inputs(fields, max_radius, time_window, "max_radius")
@@ -789,9 +1052,22 @@ class AlongTrack:
         )
 
     def start_debug(self, query_observer: QueryObserver) -> None:
-        """Enable PostgreSQL SQL observation; indexed queries have no SQL."""
+        """Enable a PostgreSQL callback before query execution.
+
+        :param query_observer:
+            Callback taking three arguments: the psycopg SQL composition,
+            parameter mapping, and rendered SQL string. Batch execution calls
+            it per chunk with the first center's parameter mapping, not once
+            per center. Calls can be concurrent across workers.
+        :raises AlongTrackCapabilityError:
+            If the selected backend is not PostgreSQL.
+        """
         self._postgresql("SQL observation").start_debug(query_observer)
 
     def stop_debug(self) -> None:
-        """Disable PostgreSQL SQL observation."""
+        """Disable the PostgreSQL query-observation callback.
+
+        :raises AlongTrackCapabilityError:
+            If the selected backend is not PostgreSQL.
+        """
         self._postgresql("SQL observation").stop_debug()
