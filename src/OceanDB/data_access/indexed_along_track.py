@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta
-from functools import partial
-from queue import Queue
-from threading import Event, Semaphore, Thread
+from threading import Event
 
 import numpy as np
 from numpy.typing import NDArray
@@ -345,8 +344,9 @@ class IndexedAlongTrackBackend:
         n_points: int = 3,
         n_jobs: int,
         chunk_size: int,
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
-        """Prepare bounded work and publish native query-worker completions.
+        """Run direct queries or bounded native workers over captured windows.
 
         :param fields: Requested OceanDB columns.
         :param latitudes: Paired center latitudes.
@@ -359,76 +359,68 @@ class IndexedAlongTrackBackend:
         :param n_points: Positive maximum neighbor count for nearest selection.
         :param n_jobs: Maximum concurrent query workers.
         :param chunk_size: Maximum outstanding centers per worker.
-        :returns: Indexed results in completion order.
+        :param cancel_event: Per-stream cooperative cancellation signal.
+        :returns: Indexed results in input order.
+        :raises CancelledError: When cancellation is observed before preparation.
         """
+        for name, value in (("n_jobs", n_jobs), ("chunk_size", chunk_size)):
+            if value < 1:
+                raise ValueError(f"{name} must be a positive integer (at least 1)")
+
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Indexed stream cancelled")
+
+        check_cancelled()
         if not latitudes:
             return
         with self._index.preparation() as prepare_window:
-            results: Queue[
-                tuple[int, Future[Dataset[along_track_fields] | None]]
-                | BaseException
-                | None
-            ] = Queue()
-            capacity = Semaphore(n_jobs * chunk_size)
-            stopped = Event()
             missions = None if missions is None else missions.copy()
 
-            def publish(
-                index: int, future: Future[Dataset[along_track_fields] | None]
-            ) -> None:
-                results.put((index, future))
+            def prepared_centers() -> (
+                Generator[tuple[PreparedWindow, float, float, datetime], None, None]
+            ):
+                for latitude, longitude, date in zip(
+                    latitudes, longitudes, dates, strict=True
+                ):
+                    check_cancelled()
+                    yield (
+                        prepare_window(date, time_window, missions),
+                        latitude,
+                        longitude,
+                        date,
+                    )
 
-            with ThreadPoolExecutor(
-                max_workers=n_jobs, thread_name_prefix="oceandb-indexed-query"
-            ) as executor:
+            def query(
+                center: tuple[PreparedWindow, float, float, datetime],
+            ) -> Dataset[along_track_fields] | None:
+                window, latitude, longitude, date = center
+                return self._query(
+                    window,
+                    fields,
+                    latitude,
+                    longitude,
+                    date,
+                    radius,
+                    nearest=nearest,
+                    n_points=n_points,
+                )
 
-                def prepare() -> None:
-                    try:
-                        for index, (latitude, longitude, date) in enumerate(
-                            zip(latitudes, longitudes, dates, strict=True)
-                        ):
-                            capacity.acquire()
-                            if stopped.is_set():
-                                break
-                            window = prepare_window(date, time_window, missions)
-                            if stopped.is_set():
-                                break
-                            future = executor.submit(
-                                self._query,
-                                window,
-                                fields,
-                                latitude,
-                                longitude,
-                                date,
-                                radius,
-                                nearest=nearest,
-                                n_points=n_points,
-                            )
-                            del window
-                            future.add_done_callback(partial(publish, index))
-                    except BaseException as error:
-                        results.put(error)
-                    finally:
-                        executor.shutdown(wait=True, cancel_futures=stopped.is_set())
-                        results.put(None)
+            if n_jobs == 1:
+                pool_context = nullcontext()
+            else:
+                pool_context = ThreadPoolExecutor(
+                    max_workers=n_jobs, thread_name_prefix="oceandb-indexed-query"
+                )
 
-                producer = Thread(target=prepare, name="oceandb-indexed-prepare")
-                producer.start()
-                try:
-                    while True:
-                        completed = results.get()
-                        if completed is None:
-                            break
-                        if isinstance(completed, BaseException):
-                            raise completed
-                        index, future = completed
-                        yield index, future.result()
-                        capacity.release()
-                finally:
-                    stopped.set()
-                    capacity.release()
-                    executor.shutdown(wait=True, cancel_futures=True)
-                    producer.join()
+            with pool_context as pool:
+                if pool is None:
+                    results = map(query, prepared_centers())
+                else:
+                    results = pool.map(
+                        query, prepared_centers(), buffersize=n_jobs * chunk_size
+                    )
+                yield from enumerate(results)
 
     def geographic_point_in_r_dt_stream(
         self,
@@ -442,6 +434,7 @@ class IndexedAlongTrackBackend:
         *,
         n_jobs: int = 4,
         chunk_size: int = 16,
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream radius/time results from concurrent native query workers.
 
@@ -454,17 +447,21 @@ class IndexedAlongTrackBackend:
         :param missions: ``None`` selects all missions; ``[]`` selects none.
         :param n_jobs: Maximum query threads, default four.
         :param chunk_size: Outstanding centers per worker, default sixteen.
-        :returns: One ``(input_index, Dataset | None)`` per center, in completion
+        :param cancel_event: Per-stream cancellation signal, checked before
+            preparing centers; already submitted work may finish and yield.
+        :returns: One ``(input_index, Dataset | None)`` per center, in input
             order. ``None`` means no match, not failure. Empty input yields nothing.
         :raises ValueError: On iteration, for invalid inputs.
         :raises RuntimeError: If another stream is active or sources have changed.
+        :raises CancelledError: When cancellation is observed before preparation.
 
-        Preparation is serial; spatial queries run concurrently on read-only
-        windows. At most ``n_jobs * chunk_size`` centers are outstanding,
-        including buffered results. Different windows can coexist, so this is not
-        a byte limit or part of ``max_cache_bytes``. Close a partially consumed
-        generator: pending work is cancelled and running queries/preparation are
-        awaited.
+        With ``n_jobs=1``, preparation and queries run directly in the caller.
+        Otherwise preparation stays in the caller and spatial queries run
+        concurrently on read-only windows. The executor buffer size is
+        ``n_jobs * chunk_size``, with up to one extra center of read-ahead.
+        Different windows can coexist, so this is not a byte limit or part of
+        ``max_cache_bytes``. Close a partially consumed generator to stop
+        preparation and await worker cleanup.
         """
         return self._stream(
             fields,
@@ -477,6 +474,7 @@ class IndexedAlongTrackBackend:
             nearest=False,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
+            cancel_event=cancel_event,
         )
 
     def geographic_nearest_neighbors_stream(
@@ -492,6 +490,7 @@ class IndexedAlongTrackBackend:
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         """Stream up to ``n_points`` nearest observations per center concurrently.
 
@@ -511,8 +510,10 @@ class IndexedAlongTrackBackend:
         :param n_points: Positive maximum neighbors per center; defaults to ``3``.
         :param n_jobs: Maximum query threads, default four.
         :param chunk_size: Outstanding centers per worker, default sixteen.
-        :returns: One indexed Dataset or ``None`` per center, in completion order.
+        :param cancel_event: Per-stream cooperative cancellation signal.
+        :returns: One indexed Dataset or ``None`` per center, in input order.
         :raises RuntimeError: If another stream is active or sources have changed.
+        :raises CancelledError: When cancellation is observed before preparation.
         """
         return self._stream(
             fields,
@@ -526,6 +527,7 @@ class IndexedAlongTrackBackend:
             n_points=n_points,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
+            cancel_event=cancel_event,
         )
 
     def geographic_point_in_r_dt(

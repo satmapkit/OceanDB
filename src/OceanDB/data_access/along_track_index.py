@@ -424,7 +424,7 @@ class AlongTrackIndex:
             if len({source.path for source in sources}) != len(sources):
                 return None
             return sources
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             return None
 
     def _catalog_entry(self, source: _Source) -> dict[str, str | int]:
@@ -456,7 +456,7 @@ class AlongTrackIndex:
                 valid = header.endswith(b"\n") and self._catalog_identity(
                     json.loads(header)
                 )
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 valid = False
             if not valid:
                 stream.seek(0)
@@ -475,7 +475,7 @@ class AlongTrackIndex:
                     break
                 try:
                     source = self._catalog_source(json.loads(line))
-                except (ValueError, TypeError):
+                except ValueError, TypeError:
                     continue
                 sources[source.path] = source
         return sources
@@ -742,7 +742,7 @@ class AlongTrackIndex:
                     raise ValueError("Prepared file schema differs from decoder")
                 rows = candidate
                 self.stats.disk_hits += 1
-            except (OSError, ValueError, KeyError):
+            except OSError, ValueError, KeyError:
                 rows = None
         if rows is None:
             prepared = self._prepare_file(source)

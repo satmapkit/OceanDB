@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
-from queue import Queue
+from queue import Empty, Queue
+from threading import Event, Semaphore
 from typing import Any, Callable, Generator, Iterable, Mapping
 
 import numpy as np
@@ -55,17 +57,6 @@ class QueryPlan:
             jobs[job].append(chunks[chunk])
 
         return list(jobs.values())
-
-
-@dataclass(frozen=True)
-class _QueryResult:
-    index: int
-    result: Any
-
-
-@dataclass(frozen=True)
-class _WorkerFinished:
-    error: Exception | None = None
 
 
 class BaseReadQuery(OceanDB):
@@ -244,61 +235,155 @@ class BaseReadQuery(OceanDB):
 
     def execute_batch_read_query_stream(
         self,
-        query_spec: QuerySpec,
+        query_spec: QuerySpec[K],
         *,
         fields: Iterable[K],
         params_batch: Iterable[Mapping[str, Any]],
         plan: QueryPlan,
         dataset_name: str = "query_result",
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[K] | None], None, None]:
-        """Execute a planned batch concurrently and yield indexed results.
+        """Execute a bounded batch and yield indexed results as they finish.
 
-        A worker processes its chunks sequentially, executing one batch query
-        per chunk. Results are placed on an internal thread-safe queue and
-        yielded in completion order; the index preserves their input identity.
+        One job runs directly, without worker machinery. Parallel jobs reserve
+        capacity before executing each chunk and release it when the caller
+        resumes a yielded result. At most the number of jobs times the largest
+        chunk size centers are executing or buffered.
+
+        :param query_spec: Query projection and schema.
+        :param fields: Requested fields.
+        :param params_batch: Parameters paired with input indices.
+        :param plan: Complete assignment of input indices to chunks and jobs.
+        :param dataset_name: Name for returned datasets.
+        :param cancel_event: Optional per-stream cooperative cancellation signal.
+        :returns: Indexed datasets, or ``None`` for empty matches.
+        :raises CancelledError: If cancellation is requested during iteration.
+
+        Close partially consumed generators to cancel pending work and close
+        active chunk generators. Running database calls are awaited, not
+        forcibly interrupted.
         """
         params = list(params_batch)
         plan.validate(len(params))
+
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("OceanDB query stream cancelled")
+
+        check_cancelled()
         if not params:
             return
 
         selected_fields = tuple(fields)
-        results: Queue[_QueryResult | _WorkerFinished] = Queue()
+        jobs = plan.job_chunks()
+
+        def read_chunk(
+            chunk: list[int],
+        ) -> Generator[tuple[int, Dataset[K] | None], None, None]:
+            check_cancelled()
+            with closing(
+                self.execute_batch_read_query(
+                    query_spec=query_spec,
+                    fields=selected_fields,
+                    params_batch=[params[index] for index in chunk],
+                    dataset_name=dataset_name,
+                )
+            ) as chunk_results:
+                for index, result in zip(chunk, chunk_results, strict=True):
+                    check_cancelled()
+                    yield index, result
+            check_cancelled()
+
+        if len(jobs) == 1:
+            for chunk in jobs[0]:
+                yield from read_chunk(chunk)
+            return
+
+        # Credits bound data; terminal notifications must never block shutdown.
+        results: Queue[tuple[int, Dataset[K] | None] | BaseException | None] = Queue()
+        capacity = Semaphore(
+            len(jobs) * max(len(chunk) for job in jobs for chunk in job)
+        )
+        stopped = Event()
 
         def run_job(job: QueryJob) -> None:
-            print("running job", job)
             try:
                 for chunk in job:
-                    print("running chunk", chunk, "of job", job)
-                    chunk_params = [params[index] for index in chunk]
-                    chunk_results = self.execute_batch_read_query(
-                        query_spec=query_spec,
-                        fields=selected_fields,
-                        params_batch=chunk_params,
-                        dataset_name=dataset_name,
-                    )
-                    print("done with chunk", chunk, "now putting results in")
-                    for index, result in zip(chunk, chunk_results, strict=True):
-                        results.put(_QueryResult(index, result))
-            except Exception as error:
-                results.put(_WorkerFinished(error))
-            else:
-                results.put(_WorkerFinished())
+                    reserved = 0
+                    try:
+                        for _ in chunk:
+                            while not stopped.is_set():
+                                check_cancelled()
+                                if capacity.acquire(timeout=0.05):
+                                    reserved += 1
+                                    break
+                            else:
+                                return
+                        if stopped.is_set():
+                            return
+                        with closing(read_chunk(chunk)) as chunk_results:
+                            for result in chunk_results:
+                                if stopped.is_set():
+                                    return
+                                results.put(result)
+                                reserved -= 1
+                    finally:
+                        for _ in range(reserved):
+                            capacity.release()
+            except BaseException as error:
+                results.put(error)
+                stopped.set()
+            finally:
+                results.put(None)
 
-        with ThreadPoolExecutor(max_workers=len(plan.jobs)) as executor:
-            for job in plan.job_chunks():
+        executor = ThreadPoolExecutor(
+            max_workers=len(jobs), thread_name_prefix="oceandb-postgresql-query"
+        )
+        cancellation: CancelledError | None = None
+        try:
+            for job in jobs:
                 executor.submit(run_job, job)
 
             finished = 0
-            while finished < len(plan):
-                result = results.get()
-                if isinstance(result, _WorkerFinished):
+            while finished < len(jobs):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                try:
+                    result = results.get(timeout=0.05)
+                except Empty:
+                    continue
+                if result is None:
                     finished += 1
-                    print("worker finished! Now at", finished, "out of", len(plan))
-                    if result.error is not None:
-                        raise result.error
+                elif isinstance(result, BaseException):
+                    raise result
                 else:
-                    yield result.index, result.result
+                    try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        yield result
+                    finally:
+                        capacity.release()
+        except CancelledError as error:
+            cancellation = error
+        finally:
+            stopped.set()
+            executor.shutdown(wait=True, cancel_futures=True)
+        if cancellation is not None or (
+            cancel_event is not None and cancel_event.is_set()
+        ):
+            # Native failures during shutdown take precedence over cancellation.
+            while True:
+                try:
+                    result = results.get_nowait()
+                except Empty:
+                    break
+                if isinstance(result, BaseException) and not isinstance(
+                    result, CancelledError
+                ):
+                    raise result
+            if cancellation is not None:
+                raise cancellation
+            check_cancelled()
 
     def _build_dataset(
         self,

@@ -2,6 +2,7 @@
 
 from collections.abc import Generator
 from datetime import datetime, timedelta
+from threading import Event
 
 import numpy as np
 import psycopg
@@ -128,6 +129,7 @@ class _FakeBackend:
         *,
         n_jobs: int = 4,
         chunk_size: int = 16,
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         self.calls.append(
             (
@@ -142,6 +144,7 @@ class _FakeBackend:
                     missions=missions,
                     n_jobs=n_jobs,
                     chunk_size=chunk_size,
+                    cancel_event=cancel_event,
                 ),
             )
         )
@@ -226,6 +229,7 @@ class _FakeBackend:
         max_radius: float | None = None,
         n_jobs: int = 4,
         chunk_size: int = 16,
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         self.calls.append(
             (
@@ -241,6 +245,7 @@ class _FakeBackend:
                     max_radius=max_radius,
                     n_jobs=n_jobs,
                     chunk_size=chunk_size,
+                    cancel_event=cancel_event,
                 ),
             )
         )
@@ -680,7 +685,11 @@ def test_injected_backend_forwards_streams_without_reordering(
     """Forward stream arguments and preserve indices, missing data, and identity."""
     query, backend = injected_backend
     expected: dict[str, object] = dict(
-        fields=FIELDS, latitudes=LATITUDES, longitudes=LONGITUDES, dates=DATES
+        fields=FIELDS,
+        latitudes=LATITUDES,
+        longitudes=LONGITUDES,
+        dates=DATES,
+        cancel_event=None,
     )
     if nearest:
         expected["n_points"] = 3

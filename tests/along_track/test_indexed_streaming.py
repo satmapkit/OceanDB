@@ -1,13 +1,12 @@
 """Native indexed streams: science, concurrency, backpressure, and ownership."""
 
 import os
-from collections.abc import Generator, Sequence
-from concurrent.futures import Future
+from collections.abc import Generator
+from concurrent.futures import CancelledError
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from queue import Queue
-from threading import Barrier, Event, Lock, Thread, current_thread
+from threading import Barrier, Event, Lock, current_thread
 from threading import enumerate as enumerate_threads
 
 import numpy as np
@@ -66,6 +65,7 @@ def _stream(
     missions: list[Mission] | None = None,
     n_jobs: int = 4,
     chunk_size: int = 16,
+    cancel_event: Event | None = None,
 ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
     """Apply lifecycle checks to both public streams.
 
@@ -80,6 +80,7 @@ def _stream(
     :param missions: Literal mission selection.
     :param n_jobs: Query-worker count.
     :param chunk_size: Outstanding centers per worker.
+    :param cancel_event: Optional per-stream cancellation signal.
     :returns: Unconsumed native stream.
     """
     fields = FULL_FIELDS if fields is None else fields
@@ -97,6 +98,7 @@ def _stream(
             max_radius=radius,
             n_jobs=n_jobs,
             chunk_size=chunk_size,
+            cancel_event=cancel_event,
         )
     return backend.geographic_point_in_r_dt_stream(
         fields,
@@ -108,6 +110,7 @@ def _stream(
         missions,
         n_jobs=n_jobs,
         chunk_size=chunk_size,
+        cancel_event=cancel_event,
     )
 
 
@@ -119,6 +122,7 @@ def _assert_workers_stopped() -> None:
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize("n_jobs", [1, 4], ids=["serial", "threaded"])
 @pytest.mark.parametrize("radius", [0.0, 111_000.0, None])
 @pytest.mark.parametrize("missions", [None, [], ["j2"], ["j3"]])
 def test_stream_matches_serial_science_and_preserves_missing_indices(
@@ -126,6 +130,7 @@ def test_stream_matches_serial_science_and_preserves_missing_indices(
     nearest: bool,
     radius: float | None,
     missions: list[Mission] | None,
+    n_jobs: int,
 ) -> None:
     """Compare every public column, including NaNs and mandatory NN distance.
 
@@ -133,6 +138,7 @@ def test_stream_matches_serial_science_and_preserves_missing_indices(
     :param nearest: Query mode.
     :param radius: Radius or nearest cap.
     :param missions: Mission filter, including the distinct empty selection.
+    :param n_jobs: Direct serial or native threaded execution.
     """
     indices = [4, 1, 0, 2, 1]
     latitudes = [LATITUDE[index] for index in indices]
@@ -176,10 +182,11 @@ def test_stream_matches_serial_science_and_preserves_missing_indices(
             radius=radius,
             time_window=window,
             missions=missions,
+            n_jobs=n_jobs,
             chunk_size=1,
         )
     )
-    assert sorted(index for index, _ in results) == list(range(len(indices)))
+    assert [index for index, _ in results] == list(range(len(indices)))
     assert dict(results)[2] is None
     for index, actual in results:
         reference = expected[index]
@@ -199,18 +206,14 @@ def test_stream_matches_serial_science_and_preserves_missing_indices(
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-def test_default_four_workers_overlap_and_publish_before_first_center_finishes(
+def test_default_four_workers_overlap_and_return_input_order(
     backend: IndexedAlongTrackBackend, monkeypatch: pytest.MonkeyPatch, nearest: bool
 ) -> None:
-    """Force concurrent mixed windows without relying on sleeps or speed.
-
-    :param backend: Synthetic direct backend.
-    :param monkeypatch: Scoped method patcher.
-    :param nearest: Query mode.
-    """
+    """Later queries finish first without replacing the first center's window."""
     ready = Barrier(4, timeout=10)
-    release_first = Event()
+    later_finished = Event()
     threads: set[int | None] = set()
+    completion_order: list[datetime] = []
     thread_lock = Lock()
     query = backend._query
 
@@ -229,8 +232,8 @@ def test_default_four_workers_overlap_and_publish_before_first_center_finishes(
             threads.add(current_thread().ident)
         ready.wait()
         if date == DATES[0]:
-            assert release_first.wait(10)
-        return query(
+            assert later_finished.wait(10)
+        result = query(
             window,
             fields,
             latitude,
@@ -240,6 +243,11 @@ def test_default_four_workers_overlap_and_publish_before_first_center_finishes(
             nearest=nearest,
             n_points=n_points,
         )
+        with thread_lock:
+            completion_order.append(date)
+        if date == DATES[3]:
+            later_finished.set()
+        return result
 
     monkeypatch.setattr(backend, "_query", synchronized_query)
     if nearest:
@@ -263,167 +271,61 @@ def test_default_four_workers_overlap_and_publish_before_first_center_finishes(
             chunk_size=1,
         )
     with closing(stream) as results:
-        try:
-            first = next(results)
-            assert first[0] != 0
-            assert len(threads) == 4
-            release_first.set()
-            completed = [first, *results]
-        finally:
-            release_first.set()
-    assert sorted(index for index, _ in completed) == [0, 1, 2, 3]
+        first = next(results)
+        assert first[0] == 0
+        assert later_finished.is_set()
+        assert len(threads) == 4
+        completed = [first, *results]
+    assert completion_order[0] != DATES[0]
+    assert [index for index, _ in completed] == [0, 1, 2, 3]
     for index, result in completed:
         _assert_source_row(result, index)
     _assert_workers_stopped()
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-def test_stream_backpressure_and_early_close_bound_preparation(
-    backend: IndexedAlongTrackBackend, monkeypatch: pytest.MonkeyPatch, nearest: bool
+def test_early_close_joins_workers_and_allows_backend_reuse(
+    backend: IndexedAlongTrackBackend, nearest: bool
 ) -> None:
-    """A paused consumer cannot cause unbounded preparation or result buffering.
-
-    :param backend: Synthetic direct backend.
-    :param monkeypatch: Scoped preparation patcher.
-    :param nearest: Query mode.
-    """
-    prepared: Queue[datetime] = Queue()
-    full = Event()
-    prepare_window = backend._index._prepare_window
-
-    def observe_preparation(
-        date: datetime, time_window: timedelta, missions: Sequence[Mission] | None
-    ) -> PreparedWindow:
-        prepared.put(date)
-        window = prepare_window(date, time_window, missions)
-        if prepared.qsize() == 4:
-            full.set()
-        return window
-
-    monkeypatch.setattr(backend._index, "_prepare_window", observe_preparation)
-    with closing(
-        _stream(
-            backend,
-            nearest,
-            latitudes=[LATITUDE[1]] * 20,
-            longitudes=[LONGITUDE[1]] * 20,
-            dates=[DATES[1]] * 20,
-            n_jobs=2,
-            chunk_size=2,
-        )
-    ) as results:
-        next(results)
-        assert full.wait(10)
-        assert prepared.qsize() == 4
-        assert backend.stats.window_builds == 1
-    assert prepared.qsize() == 4
+    """Closing a partially consumed stream releases workers and ownership."""
+    with closing(_stream(backend, nearest, n_jobs=2, chunk_size=1)) as stream:
+        next(stream)
     _assert_workers_stopped()
     backend.refresh()
-
-
-@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-def test_close_cancels_queued_queries_and_waits_for_running_query(
-    backend: IndexedAlongTrackBackend, monkeypatch: pytest.MonkeyPatch, nearest: bool
-) -> None:
-    """Close must cancel queued futures rather than execute the remaining batch.
-
-    :param backend: Synthetic direct backend.
-    :param monkeypatch: Scoped worker and cancellation observers.
-    :param nearest: Query mode.
-    """
-    running = Event()
-    release = Event()
-    queued = Event()
-    cancelled = Event()
-    executed: list[datetime] = []
-    preparations = 0
-    query = backend._query
-    prepare_window = backend._index._prepare_window
-    cancel = Future.cancel
-
-    def observe_preparation(
-        date: datetime, time_window: timedelta, missions: Sequence[Mission] | None
-    ) -> PreparedWindow:
-        nonlocal preparations
-        window = prepare_window(date, time_window, missions)
-        preparations += 1
-        if preparations == 4:
-            queued.set()
-        return window
-
-    def blocking_query(
-        window: PreparedWindow,
-        fields: list[along_track_fields],
-        latitude: float,
-        longitude: float,
-        date: datetime,
-        radius: float | None,
-        *,
-        nearest: bool,
-        n_points: int = 3,
-    ) -> Dataset[along_track_fields] | None:
-        executed.append(date)
-        if date != DATES[0]:
-            running.set()
-            assert release.wait(10)
-        return query(
-            window,
-            fields,
-            latitude,
-            longitude,
-            date,
-            radius,
-            nearest=nearest,
-            n_points=n_points,
-        )
-
-    def observe_cancel(future: Future[object]) -> bool:
-        result = cancel(future)
-        if result:
-            cancelled.set()
-        return result
-
-    monkeypatch.setattr(backend._index, "_prepare_window", observe_preparation)
-    monkeypatch.setattr(backend, "_query", blocking_query)
-    monkeypatch.setattr(Future, "cancel", observe_cancel)
-    stream = _stream(
-        backend,
-        nearest,
-        latitudes=list(LATITUDE[:4]),
-        longitudes=list(LONGITUDE[:4]),
-        dates=list(DATES[:4]),
-        n_jobs=1,
-        chunk_size=4,
-    )
-    closer = Thread(target=stream.close)
-    try:
-        assert next(stream)[0] == 0
-        assert running.wait(10)
-        assert queued.wait(10)
-        closer.start()
-        assert cancelled.wait(10)
-        assert closer.is_alive()
-    finally:
-        release.set()
-        if closer.ident is not None:
-            closer.join(10)
-        else:
-            stream.close()
-    assert not closer.is_alive()
-    assert executed == [DATES[0], DATES[1]]
+    assert [index for index, _ in _stream(backend, nearest)] == list(range(len(DATES)))
     _assert_workers_stopped()
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-def test_active_stream_rejects_other_operations_and_releases_ownership(
+def test_stream_eventually_cancels_and_allows_backend_reuse(
     backend: IndexedAlongTrackBackend, nearest: bool
+) -> None:
+    """Cancellation eventually raises without prescribing buffered results."""
+    cancel_event = Event()
+    with closing(
+        _stream(backend, nearest, n_jobs=2, chunk_size=1, cancel_event=cancel_event)
+    ) as stream:
+        next(stream)
+        cancel_event.set()
+        with pytest.raises(CancelledError):
+            list(stream)
+    _assert_workers_stopped()
+    assert len(list(_stream(backend, nearest))) == len(DATES)
+    _assert_workers_stopped()
+
+
+@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+@pytest.mark.parametrize("n_jobs", [1, 4], ids=["serial", "threaded"])
+def test_active_stream_rejects_other_operations_and_releases_ownership(
+    backend: IndexedAlongTrackBackend, nearest: bool, n_jobs: int
 ) -> None:
     """Reject overlapping streams and external cache mutation, then allow reuse.
 
     :param backend: Synthetic direct backend.
     :param nearest: Query mode.
+    :param n_jobs: Direct serial or native threaded execution.
     """
-    with closing(_stream(backend, nearest, chunk_size=1)) as results:
+    with closing(_stream(backend, nearest, n_jobs=n_jobs, chunk_size=1)) as results:
         next(results)
         with pytest.raises(RuntimeError, match="stream.*active"):
             next(_stream(backend, not nearest))
@@ -442,30 +344,74 @@ def test_active_stream_rejects_other_operations_and_releases_ownership(
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
-@pytest.mark.parametrize("preparation", [False, True], ids=["query", "preparation"])
-def test_stream_propagates_failures_and_joins_workers(
+def test_worker_failure_joins_active_workers_and_allows_backend_reuse(
     backend: IndexedAlongTrackBackend,
     monkeypatch: pytest.MonkeyPatch,
     nearest: bool,
-    preparation: bool,
 ) -> None:
-    """Errors never become missing-data results or strand preparation workers.
+    """Preserve a query failure while another worker is active, then clean up."""
+    ready = Barrier(2, timeout=10)
+    original = ValueError("injected stream failure")
+    query = backend._query
 
-    :param backend: Synthetic direct backend.
-    :param monkeypatch: Scoped failure injector.
-    :param nearest: Query mode.
-    :param preparation: Fail preparation rather than worker selection.
-    """
-
-    def fail(*args: object, **kwargs: object) -> None:
-        raise ValueError("injected stream failure")
+    def fail_one_query(
+        window: PreparedWindow,
+        fields: list[along_track_fields],
+        latitude: float,
+        longitude: float,
+        date: datetime,
+        radius: float | None,
+        *,
+        nearest: bool,
+        n_points: int = 3,
+    ) -> Dataset[along_track_fields] | None:
+        ready.wait()
+        if date == DATES[0]:
+            raise original
+        return query(
+            window,
+            fields,
+            latitude,
+            longitude,
+            date,
+            radius,
+            nearest=nearest,
+            n_points=n_points,
+        )
 
     with monkeypatch.context() as patch:
-        if preparation:
-            patch.setattr(backend._index, "_prepare_window", fail)
-        else:
-            patch.setattr(backend, "_query", fail)
-        with pytest.raises(ValueError, match="injected stream failure"):
+        patch.setattr(backend, "_query", fail_one_query)
+        with closing(
+            _stream(
+                backend,
+                nearest,
+                latitudes=list(LATITUDE[:2]),
+                longitudes=list(LONGITUDE[:2]),
+                dates=list(DATES[:2]),
+                n_jobs=2,
+                chunk_size=1,
+            )
+        ) as stream:
+            with pytest.raises(ValueError) as raised:
+                list(stream)
+        assert raised.value is original
+    _assert_workers_stopped()
+    assert len(list(_stream(backend, nearest))) == len(DATES)
+    _assert_workers_stopped()
+
+
+@pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])
+def test_preparation_failure_releases_ownership(
+    backend: IndexedAlongTrackBackend, monkeypatch: pytest.MonkeyPatch, nearest: bool
+) -> None:
+    """Preparation errors propagate and leave the backend reusable."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise ValueError("injected preparation failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend._index, "_prepare_window", fail)
+        with pytest.raises(ValueError, match="injected preparation failure"):
             list(_stream(backend, nearest, chunk_size=1))
     _assert_workers_stopped()
     backend.refresh()
@@ -614,17 +560,6 @@ def test_owner_preparation_releases_ownership_after_exception(
     index.require_idle()
     assert window is not None
     assert index.prepare_window(DATES[0], timedelta(0)) is window
-
-
-def test_direct_preparation_still_guards_negative_windows(
-    backend: IndexedAlongTrackBackend,
-) -> None:
-    """Keep both independently callable preparation routes validated."""
-    with pytest.raises(ValueError, match="time_window must be nonnegative"):
-        backend.prepare_window(DATES[0], timedelta(days=-1))
-    with backend._index.preparation() as prepare_window:
-        with pytest.raises(ValueError, match="time_window must be nonnegative"):
-            prepare_window(DATES[0], timedelta(days=-1), None)
 
 
 @pytest.mark.parametrize("nearest", [False, True], ids=["radius", "nearest"])

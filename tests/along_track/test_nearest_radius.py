@@ -5,6 +5,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from inspect import Parameter, signature
+from threading import Event
 from typing import Literal, NoReturn, TypedDict
 
 import pytest
@@ -61,11 +62,13 @@ def captured_query(
         params_batch: Iterable[Mapping[str, object]],
         plan: QueryPlan,
         dataset_name: str = "query_result",
+        cancel_event: Event | None = None,
     ) -> Generator[tuple[int, Dataset[along_track_fields] | None], None, None]:
         params = [dict(values) for values in params_batch]
         plan.validate(len(params))
         assert tuple(fields) == ("track",)
         assert dataset_name == "along_track"
+        assert cancel_event is None
         compiled = query_spec.sql_projection_compiler(["track"]).as_string()
         placeholders = set(re.findall(r"%\(([^)]+)\)s", compiled))
         assert all(placeholders <= values.keys() for values in params)

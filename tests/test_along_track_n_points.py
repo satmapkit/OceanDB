@@ -9,11 +9,8 @@ from unittest.mock import Mock
 import pytest
 
 from OceanDB.config import Config
-from OceanDB.data_access.along_track import (
-    AlongTrack,
-    AlongTrackBackend,
-    PostgreSQLAlongTrackBackend,
-)
+from OceanDB.data_access.along_track import (AlongTrack, AlongTrackBackend,
+                                             PostgreSQLAlongTrackBackend)
 from OceanDB.data_access.indexed_along_track import IndexedAlongTrackBackend
 from tests.data.along_track_reference.generate import SOURCE_NAME
 
